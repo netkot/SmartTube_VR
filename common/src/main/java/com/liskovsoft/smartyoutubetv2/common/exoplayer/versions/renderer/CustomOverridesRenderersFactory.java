@@ -15,6 +15,7 @@ import com.google.android.exoplayer2.util.AmazonQuirks;
 import com.google.android.exoplayer2.video.VideoRendererEventListener;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.BlacklistMediaCodecSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
+import com.liskovsoft.smartyoutubetv2.common.prefs.QuestVrData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 
 import java.util.ArrayList;
@@ -47,6 +48,9 @@ public class CustomOverridesRenderersFactory extends CustomRenderersFactoryBase 
         if (mPlayerTweaksData.isSWDecoderForced()) {
             setMediaCodecSelector(new BlacklistMediaCodecSelector());
         }
+
+        // Quest: keep the AudioTrack on seek (a new one stalls the system audio service, see DefaultAudioSink)
+        DefaultAudioSink.setReuseAudioTrackOnFlush(QuestVrData.instance(activity).isQuestDevice());
 
         AmazonQuirks.disableSnappingToVsync(mPlayerTweaksData.isSnappingToVsyncDisabled());
         AmazonQuirks.skipProfileLevelCheck(mPlayerTweaksData.isProfileLevelCheckSkipped());

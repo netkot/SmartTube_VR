@@ -78,8 +78,19 @@ public class SuggestionsController extends BasePlayerController {
     /**
      * Improve video load time by running a fetch after load event
      */
+    // Id of the video whose suggestions are shown (to skip reloading them when the same video is just reloaded)
+    private String mSuggestionsVideoId;
+
     @Override
     public void onVideoLoaded(Video item) {
+        // The same video reloaded after a playback error or a stalled buffering: keep the suggestions.
+        // Reloading them moves the focus to the current item, which scrolls the player up to the suggestions row.
+        if (item != null && item.videoId != null && item.videoId.equals(mSuggestionsVideoId) && !item.isLive) {
+            Log.d(TAG, "Same video reloaded. Keep the suggestions.");
+            return;
+        }
+
+        mSuggestionsVideoId = item != null ? item.videoId : null;
         loadSuggestions(item);
     }
 
@@ -92,11 +103,13 @@ public class SuggestionsController extends BasePlayerController {
     @Override
     public void onEngineReleased() {
         disposeActions();
+        mSuggestionsVideoId = null;
     }
 
     @Override
     public void onFinish() {
         disposeActions();
+        mSuggestionsVideoId = null;
     }
 
     @Override

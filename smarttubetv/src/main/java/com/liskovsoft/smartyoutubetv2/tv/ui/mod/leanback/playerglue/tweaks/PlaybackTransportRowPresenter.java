@@ -549,6 +549,11 @@ public class PlaybackTransportRowPresenter extends PlaybackRowPresenter {
                     mSeekClient.onSeekFinished(false);
                     return true;
                 }
+
+                @Override
+                public void onTouchSeekPreview(int progress) {
+                    onSetCurrentPositionLabel((long) ((double) progress / Integer.MAX_VALUE * mTotalTimeInMs));
+                }
             });
             mProgressBar.setMax(Integer.MAX_VALUE); //current progress will be a fraction of this
             mControlsDock = (ViewGroup) rootView.findViewById(R.id.controls_dock);
@@ -731,6 +736,9 @@ public class PlaybackTransportRowPresenter extends PlaybackRowPresenter {
         }
 
         void setCurrentPosition(long currentTimeMs) {
+            if (mProgressBar.isDragging()) {
+                return; // the user drags the thumb: keep showing the dragged position
+            }
             if (currentTimeMs != mCurrentTimeInMs) {
                 mCurrentTimeInMs = currentTimeMs;
                 onSetCurrentPositionLabel(currentTimeMs);

@@ -836,7 +836,9 @@ public class PlayerData extends DataChangeBase implements PlayerConstants, Profi
         mRotationAngle = Helpers.parseInt(split, 49, 0);
         mZoomPercents = Helpers.parseInt(split, 50, -1);
         mPlaybackMode = Helpers.parseInt(split, 51, PlayerConstants.PLAYBACK_MODE_ALL);
-        mAudioLanguage = Helpers.parseStr(split, 52, LocaleUtility.getCurrentLanguage(mPrefs.getContext()));
+        // Quest: the system language is usually English, which would pick auto-dubbed English tracks. Use the original by default.
+        mAudioLanguage = Helpers.parseStr(split, 52, QuestVrData.instance(mPrefs.getContext()).isQuestDevice() ?
+                "" : LocaleUtility.getCurrentLanguage(mPrefs.getContext()));
         mSubtitleLanguage = Helpers.parseStr(split, 53, LocaleUtility.getCurrentLanguage(mPrefs.getContext()));
         mEnabledSubtitlesPerChannel = Helpers.parseStrList(split, 54);
         mIsSubtitlesPerChannelEnabled = Helpers.parseBoolean(split, 55, true);

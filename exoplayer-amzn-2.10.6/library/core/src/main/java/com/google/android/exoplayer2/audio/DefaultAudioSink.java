@@ -632,6 +632,11 @@ public final class DefaultAudioSink implements AudioSink {
       if (playing) {
         play();
       }
+    } else if (reusedAudioTrackPendingSetup) {
+      // MOD: the rest of initialize() for the flushed (kept) track
+      reusedAudioTrackPendingSetup = false;
+      applyPlaybackParameters(playbackParameters, presentationTimeUs);
+      setVolumeInternal();
     }
 
     if (!audioTrackPositionTracker.mayHandleBuffer(getWrittenFrames())) {
@@ -1012,6 +1017,10 @@ public final class DefaultAudioSink implements AudioSink {
 
   @Override
   public void flush() {
+    flush(sReuseAudioTrackOnFlush);
+  }
+
+  private void flush(boolean reuseAudioTrack) {
     log.i("calling flush/reset");
     if (isInitialized()) {
       submittedPcmBytes = 0;
@@ -1041,6 +1050,21 @@ public final class DefaultAudioSink implements AudioSink {
       if (audioTrackPositionTracker.isPlaying()) {
         audioTrack.pause();
       }
+      if (reuseAudioTrack && pendingConfiguration == null && configuration != null && configuration.isInputPcm
+          && !tunneling) {
+        log.i("audioTrack.flush (reuse)");
+        audioTrack.flush();
+        audioTrackPositionTracker.reset();
+        audioTrackPositionTracker.setAudioTrack(
+            audioTrack,
+            configuration.outputEncoding,
+            configuration.outputPcmFrameSize,
+            configuration.bufferSize,
+            applyDolbyPassthroughQuirk());
+        reusedAudioTrackPendingSetup = true;
+        return;
+      }
+      reusedAudioTrackPendingSetup = false;
       // AudioTrack.release can take some time, so we call it on a background thread.
       final AudioTrack toRelease = audioTrack;
       audioTrack = null;
@@ -1069,7 +1093,7 @@ public final class DefaultAudioSink implements AudioSink {
   @Override
   public void reset() {
     log.i("calling reset");
-    flush();
+    flush(false);
     releaseKeepSessionIdAudioTrack();
     for (AudioProcessor audioProcessor : toIntPcmAvailableAudioProcessors) {
       audioProcessor.reset();
@@ -1151,6 +1175,18 @@ public final class DefaultAudioSink implements AudioSink {
 
   private boolean isInitialized() {
     return audioTrack != null;
+  }
+
+  /**
+   * MOD: Meta Quest. A new AudioTrack after every seek makes the system audio service stall for seconds
+   * (it loops the first ~80 ms meanwhile, and the stall grows with each new track). Reuse the track instead:
+   * pause + flush on seek, release only on reset or format change.
+   */
+  private static volatile boolean sReuseAudioTrackOnFlush;
+  private boolean reusedAudioTrackPendingSetup;
+
+  public static void setReuseAudioTrackOnFlush(boolean reuse) {
+    sReuseAudioTrackOnFlush = reuse;
   }
 
   private long getSubmittedFrames() {

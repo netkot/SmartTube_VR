@@ -62,6 +62,13 @@ public final class SeekBar extends View {
          * Touch event handling
          */
         public abstract boolean onAccessibilitySeekProgress(int progress);
+
+        /**
+         * Touch drag in progress: only the UI should follow, the player seeks once on release
+         * (seeking on every move event makes the audio crackle).
+         */
+        public void onTouchSeekPreview(int progress) {
+        }
     }
 
     private static class SeekBarRectangle {
@@ -352,7 +359,7 @@ public final class SeekBar extends View {
 
             case MotionEvent.ACTION_MOVE:
                 if (mIsDragging) {
-                    trackTouchEvent(event);
+                    trackTouchEvent(event, false);
                 } else {
                     final float x = event.getX();
                     if (Math.abs(x - mTouchDownX) > mScaledTouchSlop) {
@@ -363,14 +370,14 @@ public final class SeekBar extends View {
 
             case MotionEvent.ACTION_UP:
                 if (mIsDragging) {
-                    trackTouchEvent(event);
+                    trackTouchEvent(event, true);
                     onStopTrackingTouch();
                     setPressed(false);
                 } else {
                     // Touch up when we never crossed the touch slop threshold should
                     // be interpreted as a tap-seek to that location.
                     onStartTrackingTouch();
-                    trackTouchEvent(event);
+                    trackTouchEvent(event, true);
                     onStopTrackingTouch();
                 }
                 // ProgressBar doesn't know to repaint the thumb drawable
@@ -394,7 +401,7 @@ public final class SeekBar extends View {
         setPressed(true);
 
         onStartTrackingTouch();
-        trackTouchEvent(event);
+        trackTouchEvent(event, false);
         attemptClaimDrag();
     }
 
@@ -409,7 +416,7 @@ public final class SeekBar extends View {
         }
     }
     
-    private void trackTouchEvent(MotionEvent event) {
+    private void trackTouchEvent(MotionEvent event, boolean commit) {
         final int x = Math.round(event.getX());
         final int y = Math.round(event.getY());
         final int width = getWidth();
@@ -432,8 +439,19 @@ public final class SeekBar extends View {
         setHotspot(x, y);
         setProgress(Math.round(progress));
         if (mAccessibilitySeekListener != null) {
-            mAccessibilitySeekListener.onAccessibilitySeekProgress(mProgress);
+            if (commit) {
+                mAccessibilitySeekListener.onAccessibilitySeekProgress(mProgress);
+            } else {
+                mAccessibilitySeekListener.onTouchSeekPreview(mProgress);
+            }
         }
+    }
+
+    /**
+     * True while the user drags the thumb (touch / VR pointer).
+     */
+    public boolean isDragging() {
+        return mIsDragging;
     }
 
     /**
