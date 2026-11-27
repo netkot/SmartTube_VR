@@ -1127,18 +1127,21 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             return;
         }
 
-        boolean spherical = videoId.equals(mVrProjectionVideoId) && mVrProjectionType != null;
-        Format format = mPlayer.getVideoFormat();
-        if (format != null && format.projectionData != null) {
-            spherical = true; // spherical metadata in the stream itself
-        }
-
-        if (spherical) {
+        if (isSphericalVideo()) {
             Log.d(TAG, "VR: auto start for spherical video %s", videoId);
             mVrAutoStartedVideoId = videoId;
             selectMaxVideoQuality();
             startVr();
         }
+    }
+
+    private boolean isSphericalVideo() {
+        String videoId = getVideo() != null ? getVideo().videoId : null;
+        if (videoId != null && videoId.equals(mVrProjectionVideoId) && mVrProjectionType != null) {
+            return true;
+        }
+        Format format = mPlayer != null ? mPlayer.getVideoFormat() : null;
+        return format != null && format.projectionData != null; // spherical metadata in the stream itself
     }
 
     /**
@@ -1229,11 +1232,20 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         mIsVrActive = true;
         blockEngine(true); // don't release the player when this activity goes to the background
         setExternalSurfaceActive(true);
+        // 180/360 videos make no sense on the flat screen: close the video when the user leaves VR
+        boolean closeOnExit = isSphericalVideo();
 
         QuestVr.start(getContext(), mPlayer, () -> {
             mIsVrActive = false;
             setExternalSurfaceActive(false);
             blockEngine(false);
+            if (closeOnExit) {
+                android.util.Log.i("QuestVR", "Spherical video: closing the player after VR");
+                if (mPlayer != null) {
+                    mPlayer.setPlayWhenReady(false);
+                }
+                finishReally();
+            }
         });
     }
 

@@ -62,6 +62,10 @@ constexpr float SCREEN_DISTANCE = 3.0f;
 constexpr float SCREEN_MAX_WIDTH = 4.2f;
 constexpr float SCREEN_MAX_HEIGHT = 2.6f;
 
+// Loading spinner: head-locked, straight ahead
+constexpr float SPINNER_DISTANCE = 2.0f;
+constexpr float SPINNER_SIZE = 0.22f; // full width, meters
+
 // ---------------------------------------------------------------------------------------------
 // Math (column-major 4x4)
 // ---------------------------------------------------------------------------------------------
@@ -223,8 +227,8 @@ void main() {
 }
 )";
 
-// Shown until the first video frame arrives: 15 degree grid, green marker straight ahead.
-const char *kTestVs = R"(#version 300 es
+// Loading spinner: a ring with a rotating fading arc (output is linear, the swapchain is sRGB).
+const char *kSpinnerVs = R"(#version 300 es
 layout(location = 0) in vec3 aPos;
 layout(location = 1) in vec2 aUv;
 uniform mat4 uMvp;
@@ -235,18 +239,21 @@ void main() {
 }
 )";
 
-const char *kTestFs = R"(#version 300 es
+const char *kSpinnerFs = R"(#version 300 es
 precision mediump float;
+uniform float uTime;
 in vec2 vUv;
 out vec4 outColor;
 void main() {
-    vec2 g = abs(fract(vUv * vec2(24.0, 12.0)) - 0.5);
-    float line = step(0.47, max(g.x, g.y));
-    vec3 base = 0.05 * (0.5 + 0.5 * cos(6.2831 * (vUv.x + vec3(0.0, 0.33, 0.67))));
-    vec3 c = mix(base, vec3(0.25), line);
-    float d = length((vUv - vec2(0.5, 0.5)) * vec2(2.0, 1.0));
-    c = mix(c, vec3(0.05, 0.6, 0.1), step(d, 0.02));
-    outColor = vec4(c, 1.0);
+    vec2 p = vUv * 2.0 - 1.0;
+    float r = length(p);
+    float aa = fwidth(r) * 1.5;
+    float ring = smoothstep(0.68 - aa, 0.68, r) * (1.0 - smoothstep(0.88, 0.88 + aa, r));
+    float a = atan(p.y, p.x) / 6.2831853 + 0.5;    // 0..1 around the ring
+    float t = fract(a + uTime * 1.1);                 // rotates clockwise
+    float arc = smoothstep(0.0, 0.7, t) * step(t, 0.97);
+    float alpha = ring * max(arc, 0.12);
+    outColor = vec4(vec3(0.85), alpha);
 }
 )";
 
@@ -292,29 +299,25 @@ void uploadMesh(GpuMesh &mesh, const MeshData &data) {
     mesh.mode = glDrawMode(data.drawMode);
 }
 
-// Inside-out UV sphere for the test pattern (u = 0.5 straight ahead, v grows upwards).
-MeshData buildTestSphere() {
+// Spinner quad in its own space (z = 0, facing +z), placed in front of the head every frame.
+MeshData buildSpinnerQuad() {
+    const float s = SPINNER_SIZE / 2;
     MeshData mesh;
-    const int stacks = 32;
-    const int slices = 64;
-    const float radius = 50.0f;
-    auto vertex = [&](int i, int j) {
-        const float v = (float) i / stacks;
-        const float u = (float) j / slices;
-        const float phi = (v - 0.5f) * (float) M_PI;
-        const float theta = (u - 0.5f) * 2.0f * (float) M_PI;
-        mesh.vertices.insert(mesh.vertices.end(), {
-                radius * sinf(theta) * cosf(phi), radius * sinf(phi), -radius * cosf(theta) * cosf(phi)});
-        mesh.texCoords.insert(mesh.texCoords.end(), {u, v});
-    };
-    for (int i = 0; i < stacks; i++) {
-        for (int j = 0; j < slices; j++) {
-            vertex(i, j); vertex(i + 1, j); vertex(i, j + 1);
-            vertex(i, j + 1); vertex(i + 1, j); vertex(i + 1, j + 1);
-        }
-    }
-    mesh.drawMode = DRAW_MODE_TRIANGLES;
+    mesh.vertices = {-s, s, 0, -s, -s, 0, s, s, 0, s, -s, 0};
+    mesh.texCoords = {0, 1, 0, 0, 1, 1, 1, 0};
+    mesh.drawMode = DRAW_MODE_TRIANGLES_STRIP;
     return mesh;
+}
+
+// Model matrix of a pose (rotation + translation), column-major.
+Mat4 modelFromPose(const XrQuaternionf &q, const XrVector3f &p) {
+    const float x = q.x, y = q.y, z = q.z, w = q.w;
+    Mat4 m{};
+    m.m[0] = 1 - 2 * (y * y + z * z); m.m[1] = 2 * (x * y + w * z); m.m[2] = 2 * (x * z - w * y);
+    m.m[4] = 2 * (x * y - w * z); m.m[5] = 1 - 2 * (x * x + z * z); m.m[6] = 2 * (y * z + w * x);
+    m.m[8] = 2 * (x * z + w * y); m.m[9] = 2 * (y * z - w * x); m.m[10] = 1 - 2 * (x * x + y * y);
+    m.m[12] = p.x; m.m[13] = p.y; m.m[14] = p.z; m.m[15] = 1;
+    return m;
 }
 
 // Flat virtual screen in front of the user. aspect = width / height of one eye's picture.
@@ -399,12 +402,15 @@ struct App {
     GLuint fbo = 0;
     GLuint videoProgram = 0;
     GLint videoMvpLoc = -1, videoTexMatrixLoc = -1, videoSamplerLoc = -1;
-    GLuint testProgram = 0;
-    GLint testMvpLoc = -1;
+    GLuint spinnerProgram = 0;
+    GLint spinnerMvpLoc = -1, spinnerTimeLoc = -1;
     GLuint videoTexture = 0;
     bool hasVideoFrame = false;
+    std::atomic<bool> buffering{true}; // from the player (Java side)
+    Mat4 spinnerModel{};               // head-locked, updated every frame
+    std::chrono::steady_clock::time_point startTime = std::chrono::steady_clock::now();
 
-    GpuMesh testMesh;
+    GpuMesh spinnerMesh;
     GpuMesh leftMesh;
     GpuMesh rightMesh;
     int stereoMode = STEREO_MODE_MONO;
@@ -503,16 +509,17 @@ void destroyEgl(App &app) {
 
 bool initScene(App &app) {
     app.videoProgram = linkProgram(kVideoVs, kVideoFs);
-    app.testProgram = linkProgram(kTestVs, kTestFs);
-    if (!app.videoProgram || !app.testProgram) {
+    app.spinnerProgram = linkProgram(kSpinnerVs, kSpinnerFs);
+    if (!app.videoProgram || !app.spinnerProgram) {
         return false;
     }
     app.videoMvpLoc = glGetUniformLocation(app.videoProgram, "uMvp");
     app.videoTexMatrixLoc = glGetUniformLocation(app.videoProgram, "uTexMatrix");
     app.videoSamplerLoc = glGetUniformLocation(app.videoProgram, "uTexture");
-    app.testMvpLoc = glGetUniformLocation(app.testProgram, "uMvp");
+    app.spinnerMvpLoc = glGetUniformLocation(app.spinnerProgram, "uMvp");
+    app.spinnerTimeLoc = glGetUniformLocation(app.spinnerProgram, "uTime");
 
-    uploadMesh(app.testMesh, buildTestSphere());
+    uploadMesh(app.spinnerMesh, buildSpinnerQuad());
 
     glGenTextures(1, &app.videoTexture);
     glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.videoTexture);
@@ -537,14 +544,14 @@ bool initScene(App &app) {
 void destroyScene(App &app) {
     // Java side releases SurfaceTexture/Surface while our GL context is still current
     callJavaVoid(app, app.releaseVideoTexture);
-    destroyGpuMesh(app.testMesh);
+    destroyGpuMesh(app.spinnerMesh);
     destroyGpuMesh(app.leftMesh);
     destroyGpuMesh(app.rightMesh);
     if (app.videoTexture) glDeleteTextures(1, &app.videoTexture);
     if (app.fbo) glDeleteFramebuffers(1, &app.fbo);
     if (app.videoProgram) glDeleteProgram(app.videoProgram);
-    if (app.testProgram) glDeleteProgram(app.testProgram);
-    app.videoTexture = app.fbo = app.videoProgram = app.testProgram = 0;
+    if (app.spinnerProgram) glDeleteProgram(app.spinnerProgram);
+    app.videoTexture = app.fbo = app.videoProgram = app.spinnerProgram = 0;
 }
 
 void applyPendingScene(App &app) {
@@ -585,12 +592,8 @@ void renderEye(App &app, GLuint colorTexture, int width, int height, const XrVie
     const Mat4 proj = projectionFromFov(view.fov, 0.1f, 200.0f);
     const bool showVideo = app.hasVideoFrame && app.sceneReady;
 
-    if (!showVideo) {
-        const Mat4 mvp = multiply(proj, viewFromPose(view.pose, false));
-        glUseProgram(app.testProgram);
-        glUniformMatrix4fv(app.testMvpLoc, 1, GL_FALSE, mvp.m);
-        drawMesh(app.testMesh);
-    } else {
+    // Until the first frame: just black (plus the spinner below)
+    if (showVideo) {
         // Flat screen is fixed in the room; spherical video stays centered on the eyes.
         const Mat4 mvp = multiply(proj, viewFromPose(view.pose, app.flat));
         glUseProgram(app.videoProgram);
@@ -601,6 +604,18 @@ void renderEye(App &app, GLuint colorTexture, int width, int height, const XrVie
         glUniform1i(app.videoSamplerLoc, 0);
         drawMesh(rightEye ? app.rightMesh : app.leftMesh);
         glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+    }
+
+    if (!showVideo || app.buffering) {
+        const float time = std::chrono::duration<float>(std::chrono::steady_clock::now() - app.startTime).count();
+        const Mat4 mvp = multiply(proj, multiply(viewFromPose(view.pose, true), app.spinnerModel));
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glUseProgram(app.spinnerProgram);
+        glUniformMatrix4fv(app.spinnerMvpLoc, 1, GL_FALSE, mvp.m);
+        glUniform1f(app.spinnerTimeLoc, time);
+        drawMesh(app.spinnerMesh);
+        glDisable(GL_BLEND);
     }
 
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -950,6 +965,19 @@ void renderFrame(App &app) {
                 XR_SUCCEEDED(r) && (viewState.viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT);
 
         if (orientationValid) {
+            // Spinner straight ahead of the head (between the eyes), facing the user
+            const XrQuaternionf &q = app.views[0].pose.orientation;
+            XrVector3f head{0, 0, 0};
+            for (uint32_t i = 0; i < viewCount; i++) {
+                head.x += app.views[i].pose.position.x / viewCount;
+                head.y += app.views[i].pose.position.y / viewCount;
+                head.z += app.views[i].pose.position.z / viewCount;
+            }
+            Mat4 rot = modelFromPose(q, {0, 0, 0});
+            XrVector3f pos{head.x - rot.m[8] * SPINNER_DISTANCE, head.y - rot.m[9] * SPINNER_DISTANCE,
+                           head.z - rot.m[10] * SPINNER_DISTANCE};
+            app.spinnerModel = modelFromPose(q, pos);
+
             projectionViews.resize(viewCount, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW});
             for (uint32_t i = 0; i < viewCount; i++) {
                 Swapchain &sc = app.swapchains[i];
@@ -1067,6 +1095,11 @@ Java_com_liskovsoft_questvr_VrPlayerActivity_nativeResume(JNIEnv *, jclass, jlon
 extern "C" JNIEXPORT void JNICALL
 Java_com_liskovsoft_questvr_VrPlayerActivity_nativePause(JNIEnv *, jclass, jlong handle) {
     reinterpret_cast<App *>(handle)->resumed = false;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_liskovsoft_questvr_VrPlayerActivity_nativeSetBuffering(JNIEnv *, jclass, jlong handle, jboolean buffering) {
+    reinterpret_cast<App *>(handle)->buffering = buffering;
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -10,6 +10,7 @@ import android.view.Surface;
 
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.Format;
+import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.video.VideoFrameMetadataListener;
 import com.google.android.exoplayer2.video.VideoListener;
@@ -91,7 +92,23 @@ public class VrPlayerActivity extends Activity {
 
         mNativeHandle = nativeCreate(this);
         applyProjection();
+
+        mPlayer.addListener(mPlayerListener);
+        updateBuffering(mPlayer.getPlaybackState());
     }
+
+    private void updateBuffering(int playbackState) {
+        if (mNativeHandle != 0) {
+            nativeSetBuffering(mNativeHandle, playbackState == Player.STATE_BUFFERING);
+        }
+    }
+
+    private final Player.EventListener mPlayerListener = new Player.EventListener() {
+        @Override
+        public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
+            updateBuffering(playbackState);
+        }
+    };
 
     @Override
     protected void onResume() {
@@ -116,6 +133,7 @@ public class VrPlayerActivity extends Activity {
 
         if (mPlayer != null) {
             mPlayer.removeVideoListener(mVideoListener);
+            mPlayer.removeListener(mPlayerListener);
             mPlayer.clearVideoFrameMetadataListener(mFrameMetadataListener);
             // Stop writing frames into our surface before the native side releases it
             Surface surface = mVideoSurface;
@@ -410,6 +428,7 @@ public class VrPlayerActivity extends Activity {
     private static native void nativeResume(long handle);
     private static native void nativePause(long handle);
     private static native void nativeDestroy(long handle);
+    private static native void nativeSetBuffering(long handle, boolean buffering);
     private static native void nativeSetMesh(long handle, int stereoMode,
                                              float[] leftVertices, float[] leftTexCoords, int leftDrawMode,
                                              float[] rightVertices, float[] rightTexCoords, int rightDrawMode);
