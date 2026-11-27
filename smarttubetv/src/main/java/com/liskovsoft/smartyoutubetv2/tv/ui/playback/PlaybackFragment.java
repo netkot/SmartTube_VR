@@ -8,6 +8,7 @@ import android.support.v4.media.session.MediaSessionCompat;
 import android.support.v4.media.session.PlaybackStateCompat;
 import android.text.TextUtils;
 import android.view.KeyEvent;
+import android.view.Surface;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -40,6 +41,8 @@ import com.google.android.exoplayer2.DefaultControlDispatcher;
 import com.google.android.exoplayer2.DefaultRenderersFactory;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.google.android.exoplayer2.Format;
+import com.liskovsoft.mediaserviceinterfaces.data.MediaFormat;
 import com.google.android.exoplayer2.ext.leanback.LeanbackPlayerAdapter;
 import com.google.android.exoplayer2.ext.mediasession.MediaSessionConnector;
 import com.google.android.exoplayer2.trackselection.AdaptiveTrackSelection;
@@ -60,6 +63,7 @@ import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.DebugInfoManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.ExoPlayerInitializer;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.other.SubtitleManager;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.FormatItem;
+import com.liskovsoft.smartyoutubetv2.common.prefs.QuestVrData;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.renderer.CustomOverridesRenderersFactory;
 import com.liskovsoft.smartyoutubetv2.common.exoplayer.versions.selector.RestoreTrackSelector;
 import com.liskovsoft.smartyoutubetv2.common.prefs.MainUIData;
@@ -67,6 +71,7 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.tv.R;
+import com.liskovsoft.questvr.QuestVr;
 import com.liskovsoft.smartyoutubetv2.tv.adapter.VideoGroupObjectAdapter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.CustomListRowPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.ShortsCardPresenter;
@@ -104,6 +109,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     private static final int SUGGESTIONS_START_INDEX = 1;
     private VideoPlayerGlue mPlayerGlue;
     private SimpleExoPlayer mPlayer;
+    private boolean mIsVrActive;
     private PlaybackPresenter mPlaybackPresenter;
     private ArrayObjectAdapter mRowsAdapter;
     private ListRowPresenter mRowPresenter;
@@ -484,6 +490,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
         DefaultRenderersFactory renderersFactory = new CustomOverridesRenderersFactory(getContext());
         mPlayer = mPlayerInitializer.createPlayer(getContext(), renderersFactory, trackSelector);
+        mPlayer.addListener(mVrAutoStartListener);
 
         mExoPlayerController.setPlayer(mPlayer);
     }
@@ -494,6 +501,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         OnActionClickedListener playerActionListener = new PlayerActionListener();
         mPlayerGlue = new VideoPlayerGlue(getContext(), playerAdapter, playerActionListener); // NOTE: possible context memory leak
         mPlayerGlue.setHost(new SurfacePlaybackFragmentGlueHost(this));
+        mPlayerGlue.setOnVrClickedListener(this::startVr);
         mPlayerGlue.setSeekEnabled(true);
         // Static sabr timeline doesn't know the live stream state. Ask the controller when needed (like dash does)
         mPlayerGlue.setLiveStateProvider(mExoPlayerController);
@@ -947,11 +955,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public void openSabr(MediaItemFormatInfo formatInfo) {
+        updateVrProjection(formatInfo);
         mExoPlayerController.openSabr(formatInfo);
     }
 
     @Override
     public void openDash(MediaItemFormatInfo formatInfo) {
+        updateVrProjection(formatInfo);
         mExoPlayerController.openDash(formatInfo);
     }
 
@@ -962,21 +972,25 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
 
     @Override
     public void openDashUrl(String dashManifestUrl) {
+        updateVrProjection(null);
         mExoPlayerController.openDashUrl(dashManifestUrl);
     }
 
     @Override
     public void openHlsUrl(String hlsPlaylistUrl) {
+        updateVrProjection(null);
         mExoPlayerController.openHlsUrl(hlsPlaylistUrl);
     }
 
     @Override
     public void openUrlList(List<String> urlList) {
+        updateVrProjection(null);
         mExoPlayerController.openUrlList(urlList);
     }
 
     @Override
     public void openMerged(MediaItemFormatInfo formatInfo, String hlsPlaylistUrl) {
+        updateVrProjection(formatInfo);
         mExoPlayerController.openMerged(formatInfo, hlsPlaylistUrl);
     }
 
@@ -1059,6 +1073,175 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     @Override
     public boolean isEngineInitialized() {
         return mPlayer != null;
+    }
+
+    // Quest VR: projection type of the current video as reported by YouTube (null for flat videos)
+    private String mVrProjectionType;
+    private String mVrProjectionVideoId;
+    private String mVrAutoStartedVideoId;
+
+    private void updateVrProjection(MediaItemFormatInfo formatInfo) {
+        mVrProjectionType = null;
+        mVrProjectionVideoId = formatInfo != null ? formatInfo.getVideoId() : null;
+
+        StringBuilder debug = new StringBuilder();
+
+        if (formatInfo != null && formatInfo.getAdaptiveFormats() != null) {
+            for (MediaFormat format : formatInfo.getAdaptiveFormats()) {
+                String type = format.getProjectionType();
+                if (format.getMimeType() != null && format.getMimeType().startsWith("video")) {
+                    debug.append(format.getITag()).append(':').append(format.getWidth()).append('x').append(format.getHeight())
+                            .append(':').append(type).append(' ');
+                }
+                if (mVrProjectionType == null && QuestVr.isSphericalProjection(type)) {
+                    mVrProjectionType = type;
+                }
+            }
+        }
+
+        android.util.Log.i("QuestVR", "Video " + mVrProjectionVideoId + " projection: " + mVrProjectionType +
+                (formatInfo != null ? ", formats: " + debug : ", no format info (live/url)"));
+        QuestVr.setProjectionHint(mVrProjectionType);
+    }
+
+    private final Player.EventListener mVrAutoStartListener = new Player.EventListener() {
+        @Override
+        public void onPlayerStateChanged(boolean playWhenReady, int playbackState) {
+            if (playWhenReady && playbackState == Player.STATE_READY) {
+                maybeAutoStartVr();
+            }
+        }
+    };
+
+    /**
+     * Quest: open spherical (360/180) videos in VR automatically, once per video
+     * (after the user goes back to the 2D player, the same video is not sent to VR again).
+     */
+    private void maybeAutoStartVr() {
+        if (mIsVrActive || mPlayer == null || !isResumed() || !QuestVr.isSupported(getContext())) {
+            return;
+        }
+
+        String videoId = getVideo() != null ? getVideo().videoId : null;
+        if (videoId == null || videoId.equals(mVrAutoStartedVideoId)) {
+            return;
+        }
+
+        boolean spherical = videoId.equals(mVrProjectionVideoId) && mVrProjectionType != null;
+        Format format = mPlayer.getVideoFormat();
+        if (format != null && format.projectionData != null) {
+            spherical = true; // spherical metadata in the stream itself
+        }
+
+        if (spherical) {
+            Log.d(TAG, "VR: auto start for spherical video %s", videoId);
+            mVrAutoStartedVideoId = videoId;
+            selectMaxVideoQuality();
+            startVr();
+        }
+    }
+
+    /**
+     * Quest VR: quality of spherical videos from the settings (max supported by default, or a height limit).
+     * Picks the biggest format the hardware decoder can play (size and fps), for the current video only:
+     * the next video gets the user's usual quality back (formats are restored on every source change).
+     */
+    private void selectMaxVideoQuality() {
+        int maxHeight = QuestVrData.instance(getContext()).getSphericalQuality();
+        List<FormatItem> formats = getVideoFormats();
+        if (formats == null || maxHeight == QuestVrData.QUALITY_DEFAULT) {
+            return;
+        }
+
+        FormatItem best = null;
+        for (FormatItem item : formats) {
+            Format format = item.getTrack() != null ? item.getTrack().format : null;
+            if (format == null || format.width <= 0 || format.height <= 0 || !isDecoderSupported(format)) {
+                continue;
+            }
+            // Limit by the short side (spherical videos can be 2:1 or 1:1 per eye), with 5% tolerance
+            if (maxHeight > 0 && Math.min(format.width, format.height) > maxHeight * 1.05f) {
+                continue;
+            }
+            if (best == null || compareQuality(format, best.getTrack().format) > 0) {
+                best = item;
+            }
+        }
+
+        android.util.Log.i("QuestVR", "Spherical quality (limit " + maxHeight + "): " + (best != null ? describeFormat(best.getTrack().format) : "not found") +
+                ", current: " + describeFormat(mPlayer != null ? mPlayer.getVideoFormat() : null));
+
+        if (best != null) {
+            setFormat(best);
+        }
+    }
+
+    private static int compareQuality(Format f1, Format f2) {
+        int result = Long.compare((long) f1.width * f1.height, (long) f2.width * f2.height);
+        if (result == 0) {
+            result = Float.compare(f1.frameRate, f2.frameRate);
+        }
+        if (result == 0) {
+            result = Integer.compare(f1.bitrate, f2.bitrate);
+        }
+        return result;
+    }
+
+    private static boolean isDecoderSupported(Format format) {
+        if (format.sampleMimeType == null) {
+            return false;
+        }
+        float frameRate = format.frameRate > 0 ? format.frameRate : 30;
+        try {
+            for (android.media.MediaCodecInfo info : new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
+                if (info.isEncoder()) {
+                    continue;
+                }
+                for (String type : info.getSupportedTypes()) {
+                    if (!type.equalsIgnoreCase(format.sampleMimeType)) {
+                        continue;
+                    }
+                    android.media.MediaCodecInfo.VideoCapabilities caps = info.getCapabilitiesForType(type).getVideoCapabilities();
+                    if (caps != null && caps.areSizeAndRateSupported(format.width, format.height, frameRate)) {
+                        return true;
+                    }
+                }
+            }
+        } catch (RuntimeException e) {
+            // ignore broken codec info
+        }
+        return false;
+    }
+
+    private static String describeFormat(Format format) {
+        return format == null ? "null" : format.sampleMimeType + " " + format.width + "x" + format.height + "@" + format.frameRate;
+    }
+
+    /**
+     * Quest: show the current video in the immersive (VR) player.
+     * The player stays alive in the background; its video output goes to VR until the user exits.
+     */
+    private void startVr() {
+        if (mPlayer == null || mIsVrActive) {
+            return;
+        }
+
+        mIsVrActive = true;
+        blockEngine(true); // don't release the player when this activity goes to the background
+        setExternalSurfaceActive(true);
+
+        QuestVr.start(getContext(), mPlayer, () -> {
+            mIsVrActive = false;
+            setExternalSurfaceActive(false);
+            blockEngine(false);
+        });
+    }
+
+    @Override
+    protected void onPanelSurfaceDestroyed(Surface surface) {
+        if (mPlayer != null && surface != null) {
+            mPlayer.clearVideoSurface(surface); // no-op if the player already renders into the VR surface
+        }
     }
 
     @Override

@@ -53,6 +53,8 @@ import com.liskovsoft.smartyoutubetv2.tv.ui.playback.actions.ThumbsUpAction;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.actions.VideoSpeedAction;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.actions.VideoStatsAction;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.actions.VideoZoomAction;
+import com.liskovsoft.smartyoutubetv2.tv.ui.playback.actions.VrAction;
+import com.liskovsoft.questvr.QuestVr;
 import com.liskovsoft.smartyoutubetv2.tv.util.ViewUtil;
 
 import java.util.HashMap;
@@ -85,6 +87,7 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
     private final PlaybackControlsRow.RewindAction mRewindAction;
     private final Map<Integer, Action> mActions = new HashMap<>();
     private final OnActionClickedListener mActionListener;
+    private Runnable mOnVrClicked;
     private final PlayerTweaksData mPlayerTweaksData;
     private final GeneralData mGeneralData;
     private int mPreviousAction = KeyEvent.ACTION_UP;
@@ -134,6 +137,7 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         putAction(new RotateAction(context));
         putAction(new FlipAction(context));
         putAction(new SoundOffAction(context));
+        putAction(new VrAction(context));
     }
 
     @Override
@@ -193,6 +197,10 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         if (mPlayerTweaksData.isPlayerButtonEnabled(PlayerTweaksData.PLAYER_BUTTON_AFR)) {
             adapter.add(mActions.get(R.id.action_afr));
         }
+        // Quest: immersive player
+        if (QuestVr.isSupported(getContext())) {
+            adapter.add(mActions.get(R.id.action_vr));
+        }
     }
 
     @Override
@@ -248,8 +256,22 @@ public class VideoPlayerGlue extends MaxControlsVideoPlayerGlue<PlayerAdapter> i
         return rowPresenter;
     }
 
+    /**
+     * Quest: the VR button handler (the fragment owns the player).
+     */
+    public void setOnVrClickedListener(Runnable listener) {
+        mOnVrClicked = listener;
+    }
+
     @Override
     public void onActionClicked(Action action) {
+        if (action != null && action.getId() == R.id.action_vr) {
+            if (mOnVrClicked != null) {
+                mOnVrClicked.run();
+            }
+            return;
+        }
+
         if (!dispatchAction(action)) {
             // Super class handles play/pause and delegates to abstract methods next()/previous().
             super.onActionClicked(action);

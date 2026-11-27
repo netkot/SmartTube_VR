@@ -1,0 +1,417 @@
+package com.liskovsoft.questvr;
+
+import android.app.Activity;
+import android.content.Context;
+import android.content.Intent;
+import android.graphics.SurfaceTexture;
+import android.os.Bundle;
+import android.util.Log;
+import android.view.Surface;
+
+import com.google.android.exoplayer2.C;
+import com.google.android.exoplayer2.Format;
+import com.google.android.exoplayer2.SimpleExoPlayer;
+import com.google.android.exoplayer2.video.VideoFrameMetadataListener;
+import com.google.android.exoplayer2.video.VideoListener;
+import com.google.android.exoplayer2.video.spherical.Projection;
+import com.google.android.exoplayer2.video.spherical.ProjectionDecoder;
+
+import java.util.Arrays;
+
+/**
+ * Immersive (OpenXR) player activity for Meta Quest.
+ * The rendering happens on a native thread (see questvr.cpp); this class connects it to the app's ExoPlayer.
+ */
+public class VrPlayerActivity extends Activity {
+    private static final String TAG = "QuestVR";
+    private static boolean sLibraryLoaded;
+
+    // Input events from the native side (keep in sync with questvr.cpp)
+    private static final int INPUT_PLAY_PAUSE = 1;
+    private static final int INPUT_SEEK_FORWARD = 2;
+    private static final int INPUT_SEEK_BACK = 3;
+    private static final int INPUT_NEXT_MODE = 4;
+
+    private static final long SEEK_STEP_MS = 10_000;
+
+    // Projection modes, cycled with the A button
+    private static final int MODE_AUTO = 0;
+    private static final int MODE_FLAT = 1;
+    private static final int MODE_360 = 2;
+    private static final int MODE_360_TOP_BOTTOM = 3;
+    private static final int MODE_180_LEFT_RIGHT = 4;
+    private static final int MODE_FLAT_LEFT_RIGHT = 5;
+    private static final int MODE_FLAT_TOP_BOTTOM = 6;
+    private static final String[] MODE_NAMES = {"Auto", "Flat", "360", "360 3D TB", "180 3D SBS", "Flat 3D SBS", "Flat 3D TB"};
+
+    private long mNativeHandle;
+    private boolean mReturnStarted;
+    private SimpleExoPlayer mPlayer;
+
+    private volatile SurfaceTexture mSurfaceTexture;
+    private volatile Surface mVideoSurface;
+    private volatile boolean mFrameAvailable;
+    private volatile boolean mDestroyed;
+
+    private int mMode = MODE_AUTO;
+    private Format mLastFormat; // from the playback thread
+    private float mVideoAspect = 16f / 9f;
+
+    static void start(Context context) {
+        Intent intent = new Intent(context, VrPlayerActivity.class);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(intent);
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        Log.d(TAG, "onCreate");
+
+        mPlayer = VrSession.getPlayer();
+
+        if (mPlayer == null) {
+            Log.w(TAG, "No player. Closing VR.");
+            finish();
+            return;
+        }
+
+        if (!sLibraryLoaded) {
+            System.loadLibrary("questvr");
+            sLibraryLoaded = true;
+        }
+
+        mPlayer.addVideoListener(mVideoListener);
+        mPlayer.setVideoFrameMetadataListener(mFrameMetadataListener);
+        Format format = mPlayer.getVideoFormat();
+        if (format != null && format.width > 0 && format.height > 0) {
+            mVideoAspect = format.width * format.pixelWidthHeightRatio / format.height;
+        }
+        mLastFormat = format;
+
+        mNativeHandle = nativeCreate(this);
+        applyProjection();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (mNativeHandle != 0) {
+            nativeResume(mNativeHandle);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        if (mNativeHandle != 0) {
+            nativePause(mNativeHandle);
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        Log.d(TAG, "onDestroy");
+        mDestroyed = true;
+
+        if (mPlayer != null) {
+            mPlayer.removeVideoListener(mVideoListener);
+            mPlayer.clearVideoFrameMetadataListener(mFrameMetadataListener);
+            // Stop writing frames into our surface before the native side releases it
+            Surface surface = mVideoSurface;
+            if (surface != null) {
+                mPlayer.clearVideoSurface(surface);
+            }
+        }
+
+        if (mNativeHandle != 0) {
+            nativeDestroy(mNativeHandle); // waits for the render thread, which releases the video texture
+            mNativeHandle = 0;
+        }
+
+        if (mPlayer != null) {
+            mPlayer = null;
+            VrSession.finish();
+        }
+
+        super.onDestroy();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Projection
+    // -----------------------------------------------------------------------------------------
+
+    private void applyProjection() {
+        if (mNativeHandle == 0) {
+            return;
+        }
+
+        Format format = mLastFormat;
+        int formatStereo = format != null && format.stereoMode != Format.NO_VALUE ? format.stereoMode : C.STEREO_MODE_MONO;
+
+        switch (mMode) {
+            case MODE_FLAT:
+                setFlat(C.STEREO_MODE_MONO);
+                break;
+            case MODE_FLAT_LEFT_RIGHT:
+                setFlat(C.STEREO_MODE_LEFT_RIGHT);
+                break;
+            case MODE_FLAT_TOP_BOTTOM:
+                setFlat(C.STEREO_MODE_TOP_BOTTOM);
+                break;
+            case MODE_360:
+                setProjection(Projection.createEquirectangular(C.STEREO_MODE_MONO));
+                break;
+            case MODE_360_TOP_BOTTOM:
+                setProjection(Projection.createEquirectangular(C.STEREO_MODE_TOP_BOTTOM));
+                break;
+            case MODE_180_LEFT_RIGHT:
+                setProjection(Projection.createEquirectangular(50, 36, 36, 180, 180, C.STEREO_MODE_LEFT_RIGHT));
+                break;
+            case MODE_AUTO:
+            default:
+                Projection projection = null;
+                if (format != null && format.projectionData != null) {
+                    projection = ProjectionDecoder.decode(format.projectionData, formatStereo);
+                    if (projection == null) {
+                        // Spherical metadata we can't parse: assume a plain equirectangular sphere
+                        projection = Projection.createEquirectangular(formatStereo);
+                    }
+                }
+                if (projection == null) {
+                    // No spherical metadata in the stream: use the projection type reported by YouTube
+                    projection = projectionFromHint(VrSession.getProjectionHint());
+                }
+                if (projection != null) {
+                    setProjection(projection);
+                } else {
+                    setFlat(formatStereo);
+                }
+                break;
+        }
+
+        Log.i(TAG, "Projection mode: " + MODE_NAMES[mMode] + ", format: " + describe(format) +
+                ", youtube projection: " + VrSession.getProjectionHint());
+    }
+
+    private static Projection projectionFromHint(String projectionType) {
+        if (!QuestVr.isSphericalProjection(projectionType)) {
+            return null;
+        }
+        if (projectionType.contains("TOP_BOTTOM")) {
+            return Projection.createEquirectangular(C.STEREO_MODE_TOP_BOTTOM);
+        }
+        if (projectionType.contains("LEFT_RIGHT")) {
+            return Projection.createEquirectangular(C.STEREO_MODE_LEFT_RIGHT);
+        }
+        // EQUIRECTANGULAR, or MESH without the mesh data (best guess)
+        return Projection.createEquirectangular(C.STEREO_MODE_MONO);
+    }
+
+    private void setFlat(int stereoMode) {
+        nativeSetFlat(mNativeHandle, stereoMode, mVideoAspect);
+    }
+
+    private void setProjection(Projection projection) {
+        Projection.SubMesh left = firstSubMesh(projection.leftMesh);
+        Projection.SubMesh right = firstSubMesh(projection.rightMesh);
+
+        if (left == null || right == null) {
+            Log.w(TAG, "Unsupported projection mesh. Falling back to the flat screen.");
+            setFlat(projection.stereoMode);
+            return;
+        }
+
+        nativeSetMesh(mNativeHandle, projection.stereoMode,
+                left.vertices, left.textureCoords, left.mode,
+                right.vertices, right.textureCoords, right.mode);
+    }
+
+    private static Projection.SubMesh firstSubMesh(Projection.Mesh mesh) {
+        // Same restriction as ExoPlayer's ProjectionRenderer: a single video sub-mesh
+        if (mesh == null || mesh.getSubMeshCount() != 1) {
+            return null;
+        }
+        Projection.SubMesh subMesh = mesh.getSubMesh(0);
+        return subMesh.textureId == Projection.SubMesh.VIDEO_TEXTURE_ID ? subMesh : null;
+    }
+
+    private static String describe(Format format) {
+        if (format == null) {
+            return "none";
+        }
+        return format.sampleMimeType + " " + format.width + "x" + format.height +
+                ", stereoMode=" + format.stereoMode +
+                ", projectionData=" + (format.projectionData != null ? format.projectionData.length + " bytes" : "null");
+    }
+
+    private final VideoListener mVideoListener = new VideoListener() {
+        @Override
+        public void onVideoSizeChanged(int width, int height, int unappliedRotationDegrees, float pixelWidthHeightRatio) {
+            if (width > 0 && height > 0) {
+                float aspect = width * pixelWidthHeightRatio / height;
+                if (Math.abs(aspect - mVideoAspect) > 0.001f) {
+                    mVideoAspect = aspect;
+                    applyProjection();
+                }
+            }
+        }
+    };
+
+    // Called on the playback thread for every rendered frame
+    private final VideoFrameMetadataListener mFrameMetadataListener = (presentationTimeUs, releaseTimeNs, format) -> {
+        Format last = mLastFormat;
+        if (last == format) {
+            return;
+        }
+        boolean projectionChanged = last == null ||
+                last.stereoMode != format.stereoMode ||
+                !Arrays.equals(last.projectionData, format.projectionData);
+        mLastFormat = format;
+        if (projectionChanged) {
+            runOnUiThread(() -> {
+                if (!mDestroyed) {
+                    applyProjection();
+                }
+            });
+        }
+    };
+
+    // -----------------------------------------------------------------------------------------
+    // Called from the native render thread
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * The render thread has created an external OES texture (its GL context is current): wrap it into a Surface
+     * and redirect the player's video output there.
+     */
+    @SuppressWarnings("unused")
+    private void onVideoTextureCreated(int textureId) {
+        SurfaceTexture surfaceTexture = new SurfaceTexture(textureId);
+        surfaceTexture.setOnFrameAvailableListener(st -> mFrameAvailable = true);
+        Surface surface = new Surface(surfaceTexture);
+        mSurfaceTexture = surfaceTexture;
+        mVideoSurface = surface;
+
+        runOnUiThread(() -> {
+            if (!mDestroyed && mPlayer != null) {
+                Log.d(TAG, "Attaching VR video surface");
+                mPlayer.setVideoSurface(surface);
+            }
+        });
+    }
+
+    /**
+     * Latches the newest video frame into the texture. Returns true if a new frame was latched.
+     */
+    @SuppressWarnings("unused")
+    private boolean updateVideoTexture() {
+        SurfaceTexture surfaceTexture = mSurfaceTexture;
+        if (surfaceTexture == null || !mFrameAvailable) {
+            return false;
+        }
+        mFrameAvailable = false;
+        try {
+            surfaceTexture.updateTexImage();
+            return true;
+        } catch (RuntimeException e) {
+            Log.e(TAG, "updateTexImage failed: " + e.getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Render thread is shutting down. The player is already detached from the surface (see onDestroy).
+     */
+    @SuppressWarnings("unused")
+    private void releaseVideoTexture() {
+        Surface surface = mVideoSurface;
+        SurfaceTexture surfaceTexture = mSurfaceTexture;
+        mVideoSurface = null;
+        mSurfaceTexture = null;
+        if (surface != null) {
+            surface.release();
+        }
+        if (surfaceTexture != null) {
+            surfaceTexture.release();
+        }
+    }
+
+    @SuppressWarnings("unused")
+    private void onVrInput(int event) {
+        runOnUiThread(() -> {
+            if (mDestroyed || mPlayer == null) {
+                return;
+            }
+            switch (event) {
+                case INPUT_PLAY_PAUSE:
+                    mPlayer.setPlayWhenReady(!mPlayer.getPlayWhenReady());
+                    break;
+                case INPUT_SEEK_FORWARD:
+                    seekBy(SEEK_STEP_MS);
+                    break;
+                case INPUT_SEEK_BACK:
+                    seekBy(-SEEK_STEP_MS);
+                    break;
+                case INPUT_NEXT_MODE:
+                    mMode = (mMode + 1) % MODE_NAMES.length;
+                    applyProjection();
+                    break;
+            }
+        });
+    }
+
+    private void seekBy(long deltaMs) {
+        long position = Math.max(0, mPlayer.getCurrentPosition() + deltaMs);
+        long duration = mPlayer.getDuration();
+        if (duration != C.TIME_UNSET && duration > 0) {
+            position = Math.min(position, duration - 1000);
+        }
+        mPlayer.seekTo(position);
+    }
+
+    /**
+     * Called from the native render thread when the OpenXR session is over (user pressed exit or the runtime stopped us).
+     */
+    @SuppressWarnings("unused")
+    private void onNativeExit() {
+        Log.d(TAG, "onNativeExit");
+        runOnUiThread(() -> {
+            returnToPanel();
+            if (!isFinishing()) {
+                finish();
+            }
+        });
+    }
+
+    /**
+     * Quest doesn't restore the 2D window after an immersive app exits: bring the app's main activity back explicitly.
+     */
+    private void returnToPanel() {
+        if (mReturnStarted) {
+            return;
+        }
+        mReturnStarted = true;
+
+        Intent intent = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        if (intent == null) {
+            Log.w(TAG, "No launch intent for " + getPackageName());
+            return;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            startActivity(intent);
+        } catch (Exception e) {
+            Log.e(TAG, "Can't return to the panel: " + e.getMessage());
+        }
+    }
+
+    private static native long nativeCreate(Activity activity);
+    private static native void nativeResume(long handle);
+    private static native void nativePause(long handle);
+    private static native void nativeDestroy(long handle);
+    private static native void nativeSetMesh(long handle, int stereoMode,
+                                             float[] leftVertices, float[] leftTexCoords, int leftDrawMode,
+                                             float[] rightVertices, float[] rightTexCoords, int rightDrawMode);
+    private static native void nativeSetFlat(long handle, int stereoMode, float aspect);
+}

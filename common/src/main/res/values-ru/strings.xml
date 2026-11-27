@@ -770,4 +770,7 @@
         <item quantity="many">%s секунд</item>
         <item quantity="other">%s секунды</item>
     </plurals>
+    <string name="spherical_quality">Качество 180°/360° видео</string>
+    <string name="spherical_quality_max">Максимальное доступное</string>
+    <string name="spherical_quality_default">Как для обычных видео</string>
 </resources>

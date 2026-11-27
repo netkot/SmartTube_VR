@@ -55,9 +55,65 @@ public class SurfacePlaybackFragment extends PlaybackSupportFragment {
      * Adds {@link SurfaceHolder.Callback} to {@link SurfaceView}.
      */
     public void setSurfaceHolderCallback(SurfaceHolder.Callback callback) {
+        mSurfaceCallback = callback;
         if (mVideoSurfaceWrapper != null) {
-            mVideoSurfaceWrapper.setSurfaceHolderCallback(callback);
+            mVideoSurfaceWrapper.setSurfaceHolderCallback(callback != null ? mGatedSurfaceCallback : null);
         }
+    }
+
+    // Quest VR: while the video is shown in VR, the panel's own surface must not take the player's output
+    // (e.g. when the panel's SurfaceView is destroyed/recreated in the background).
+    private SurfaceHolder.Callback mSurfaceCallback;
+    private SurfaceHolder mPanelSurfaceHolder;
+    private boolean mExternalSurfaceActive;
+
+    private final SurfaceHolder.Callback mGatedSurfaceCallback = new SurfaceHolder.Callback() {
+        @Override
+        public void surfaceCreated(SurfaceHolder holder) {
+            mPanelSurfaceHolder = holder;
+            if (!mExternalSurfaceActive && mSurfaceCallback != null) {
+                mSurfaceCallback.surfaceCreated(holder);
+            }
+        }
+
+        @Override
+        public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+            if (!mExternalSurfaceActive && mSurfaceCallback != null) {
+                mSurfaceCallback.surfaceChanged(holder, format, width, height);
+            }
+        }
+
+        @Override
+        public void surfaceDestroyed(SurfaceHolder holder) {
+            mPanelSurfaceHolder = null;
+            if (!mExternalSurfaceActive) {
+                if (mSurfaceCallback != null) {
+                    mSurfaceCallback.surfaceDestroyed(holder);
+                }
+            } else {
+                // Detach only if the player still renders here (not into the external surface)
+                onPanelSurfaceDestroyed(holder.getSurface());
+            }
+        }
+    };
+
+    /**
+     * Quest VR: true while the video output is redirected to an external (VR) surface.
+     * When switched back, the panel's surface (if alive) is given to the player again.
+     */
+    protected void setExternalSurfaceActive(boolean active) {
+        mExternalSurfaceActive = active;
+
+        if (!active && mSurfaceCallback != null && mPanelSurfaceHolder != null &&
+                mPanelSurfaceHolder.getSurface() != null && mPanelSurfaceHolder.getSurface().isValid()) {
+            mSurfaceCallback.surfaceCreated(mPanelSurfaceHolder);
+        }
+    }
+
+    /**
+     * Panel surface is gone while the external surface is active. Subclass detaches the player from it if needed.
+     */
+    protected void onPanelSurfaceDestroyed(android.view.Surface surface) {
     }
 
     @Override

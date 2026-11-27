@@ -23,6 +23,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
 
     <uses-sdk tools:overrideLibrary="
+        com.liskovsoft.questvr,
+        org.khronos.openxr.openxr_loader_for_android,
         androidx.leanback.preference,
         androidx.recommendation,
         androidx.leanback, 

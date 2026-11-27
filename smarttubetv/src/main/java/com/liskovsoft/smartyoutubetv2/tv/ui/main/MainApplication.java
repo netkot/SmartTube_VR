@@ -1,5 +1,7 @@
 package com.liskovsoft.smartyoutubetv2.tv.ui.main;
 
+import com.liskovsoft.questvr.QuestVr;
+import com.liskovsoft.youtubeapi.service.YouTubeVrClient;
 import android.os.Build.VERSION;
 
 import androidx.annotation.NonNull;
@@ -85,6 +87,16 @@ public class MainApplication extends MultiDexApplication implements Configuratio
 
         setupGlobalExceptionHandler();
         setupViewManager();
+        setupQuestVr();
+    }
+
+    /**
+     * Quest: fetch videos with YouTube's VR client first, it gets the real VR180/360 formats (TV clients get them flattened).
+     */
+    private void setupQuestVr() {
+        if (QuestVr.isSupported(this)) {
+            YouTubeVrClient.setPreferVrClient(true);
+        }
     }
 
     /**

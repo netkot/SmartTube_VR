@@ -17,6 +17,7 @@ import com.liskovsoft.smartyoutubetv2.common.exoplayer.selector.TrackSelectorUti
 import com.liskovsoft.smartyoutubetv2.common.prefs.GeneralData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
+import com.liskovsoft.smartyoutubetv2.common.prefs.QuestVrData;
 import com.liskovsoft.smartyoutubetv2.common.prefs.SearchData;
 import com.liskovsoft.smartyoutubetv2.common.utils.AppDialogUtil;
 import com.liskovsoft.youtubeapi.service.internal.MediaServiceData;
@@ -58,6 +59,7 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
 
         appendPlaybackModeCategory(settingsPresenter);
         appendVideoPresetsCategory(settingsPresenter);
+        appendSphericalQualityCategory(settingsPresenter);
         appendPlayerButtonsCategory(settingsPresenter);
         //appendNetworkEngineCategory(settingsPresenter);
         appendVideoBufferCategory(settingsPresenter);
@@ -137,6 +139,41 @@ public class PlayerSettingsPresenter extends BasePresenter<Void> {
     private void appendVideoPresetsCategory(AppDialogPresenter settingsPresenter) {
         OptionCategory category = AppDialogUtil.createVideoPresetsCategory(getContext());
         settingsPresenter.appendCategory(category);
+    }
+
+    /**
+     * Quest VR: quality of 180/360 videos (they are opened in VR automatically).
+     */
+    private void appendSphericalQualityCategory(AppDialogPresenter settingsPresenter) {
+        QuestVrData vrData = QuestVrData.instance(getContext());
+
+        if (!vrData.isQuestDevice()) {
+            return;
+        }
+
+        List<OptionItem> options = new ArrayList<>();
+
+        options.add(UiOptionItem.from(
+                getContext().getString(R.string.spherical_quality_max),
+                option -> vrData.setSphericalQuality(QuestVrData.QUALITY_MAX),
+                vrData.getSphericalQuality() == QuestVrData.QUALITY_MAX));
+
+        int[][] presets = {{4320, 0}, {2160, 0}, {1440, 0}, {1080, 0}};
+        String[] names = {"8K (4320p)", "4K (2160p)", "1440p", "1080p"};
+        for (int i = 0; i < presets.length; i++) {
+            int height = presets[i][0];
+            options.add(UiOptionItem.from(
+                    names[i],
+                    option -> vrData.setSphericalQuality(height),
+                    vrData.getSphericalQuality() == height));
+        }
+
+        options.add(UiOptionItem.from(
+                getContext().getString(R.string.spherical_quality_default),
+                option -> vrData.setSphericalQuality(QuestVrData.QUALITY_DEFAULT),
+                vrData.getSphericalQuality() == QuestVrData.QUALITY_DEFAULT));
+
+        settingsPresenter.appendRadioCategory(getContext().getString(R.string.spherical_quality), options);
     }
 
     private void appendVideoZoomCategory(AppDialogPresenter settingsPresenter) {
