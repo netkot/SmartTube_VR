@@ -33,6 +33,8 @@ import com.liskovsoft.smartyoutubetv2.common.app.presenters.SplashPresenter;
 import com.liskovsoft.smartyoutubetv2.common.app.views.BrowseView;
 import com.liskovsoft.smartyoutubetv2.common.misc.CrashRestorer;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
+import com.liskovsoft.smartyoutubetv2.tv.util.HamburgerCrossDrawable;
+import com.liskovsoft.smartyoutubetv2.tv.util.QuestCloseArrow;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.IconHeaderItemPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.ui.browse.dialog.ErrorDialogFragment;
@@ -104,6 +106,28 @@ public class BrowseFragment extends BrowseSupportFragment implements BrowseView 
         super.onActivityCreated(savedInstanceState);
 
         setupEventListeners();
+
+        // Quest: pointer-friendly hamburger button that shows/hides the left menu
+        HamburgerCrossDrawable menuIcon =
+                QuestCloseArrow.attachMenuToggle(getView(), view -> startHeadersTransitionSafe(!isShowingHeaders()));
+
+        if (menuIcon != null) {
+            // Hamburger <-> cross, in sync with the menu however it was toggled (button, D-pad, back)
+            menuIcon.setOpen(isShowingHeaders(), false);
+            setBrowseTransitionListener(new BrowseTransitionListener() {
+                @Override
+                public void onHeadersTransitionStart(boolean withHeaders) {
+                    menuIcon.setOpen(withHeaders, true);
+                }
+
+                @Override
+                public void onHeadersTransitionStop(boolean withHeaders) {
+                    if (!menuIcon.isAnimating()) {
+                        menuIcon.setOpen(withHeaders, false);
+                    }
+                }
+            });
+        }
 
         prepareEntranceTransition();
 

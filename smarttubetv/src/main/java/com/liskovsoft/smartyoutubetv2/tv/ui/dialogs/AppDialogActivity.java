@@ -5,6 +5,7 @@ import android.content.pm.ActivityInfo;
 import android.os.Build.VERSION;
 import android.os.Bundle;
 import android.view.KeyEvent;
+import android.view.View;
 
 import androidx.fragment.app.Fragment;
 
@@ -19,6 +20,7 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.MainUIData;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.smartyoutubetv2.common.misc.MotherActivity;
 import com.liskovsoft.smartyoutubetv2.tv.ui.playback.PlaybackActivity;
+import com.liskovsoft.smartyoutubetv2.tv.util.QuestCloseArrow;
 
 public class AppDialogActivity extends MotherActivity {
     private static final String TAG = AppDialogActivity.class.getSimpleName();
@@ -28,6 +30,18 @@ public class AppDialogActivity extends MotherActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        // Quest: add a pointer-friendly close arrow to the title of every dialog page (incl. nested lists, chat, comments).
+        // Must be registered before setContentView, because the root fragment is declared in xml.
+        if (VERSION.SDK_INT >= 26) {
+            getFragmentManager().registerFragmentLifecycleCallbacks(new android.app.FragmentManager.FragmentLifecycleCallbacks() {
+                @Override
+                public void onFragmentViewCreated(android.app.FragmentManager fm, android.app.Fragment f, View v, Bundle savedInstanceState) {
+                    QuestCloseArrow.attachToDialogTitle(v, view -> finish());
+                }
+            }, true);
+        }
+
         setContentView(R.layout.fragment_app_settings);
         // Can't use getSupportFragmentManager because AppDialogFragment isn't subclass of androidx fragment
         mFragment = (AppDialogFragment) getFragmentManager().findFragmentById(R.id.app_settings_fragment);

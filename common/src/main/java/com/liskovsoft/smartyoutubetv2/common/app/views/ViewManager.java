@@ -151,6 +151,8 @@ public class ViewManager {
                 try {
                     Log.d(TAG, "Launching parent activity: " + parentActivity.getSimpleName());
                     Intent intent = new Intent(activity, parentActivity);
+                    // Quest: all activities share one task, bring existing instance to front instead of recreating
+                    intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
 
                     safeStartActivity(activity, intent);
                 } catch (ActivityNotFoundException e) {
@@ -195,6 +197,8 @@ public class ViewManager {
 
         // Fix: Calling startActivity() from outside of an Activity  context requires the FLAG_ACTIVITY_NEW_TASK flag
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        // Quest: all activities share one task (one window), bring existing instance to front instead of recreating
+        intent.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
 
         safeStartActivity(mContext, intent);
     }

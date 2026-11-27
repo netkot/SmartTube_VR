@@ -50,6 +50,11 @@ public class MultiGridFragment extends Fragment implements BrowseSupportFragment
     private int mSelectedPosition2 = -1;
     private final BrowseSupportFragment.MainFragmentAdapter<Fragment> mMainFragmentAdapter =
             new BrowseSupportFragment.MainFragmentAdapter<Fragment>(this) {
+                {
+                    // Quest: shrink grid when headers are expanded (like rows) so the last column isn't cut off by the window edge
+                    setScalingEnabled(true);
+                }
+
                 @Override
                 public void setEntranceTransitionState(boolean state) {
                     MultiGridFragment.this.setEntranceTransitionState(state);

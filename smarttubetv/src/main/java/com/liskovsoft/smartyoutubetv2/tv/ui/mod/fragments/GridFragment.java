@@ -37,6 +37,11 @@ public class GridFragment extends Fragment implements BrowseSupportFragment.Main
     private int mSelectedPosition = -1;
     private final BrowseSupportFragment.MainFragmentAdapter<Fragment> mMainFragmentAdapter =
             new BrowseSupportFragment.MainFragmentAdapter<Fragment>(this) {
+                {
+                    // Quest: shrink grid when headers are expanded (like rows) so the last column isn't cut off by the window edge
+                    setScalingEnabled(true);
+                }
+
                 @Override
                 public void setEntranceTransitionState(boolean state) {
                     GridFragment.this.setEntranceTransitionState(state);
