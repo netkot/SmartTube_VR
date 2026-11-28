@@ -26,7 +26,6 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
     private final AppDialogPresenter mSettingsPresenter;
     private final String[] mUpdateManifestUrls;
     private boolean mIsForceCheck;
-    private static final boolean UPDATES_DISABLED = true;
 
     public AppUpdatePresenter(Context context) {
         super(context);
@@ -51,15 +50,6 @@ public class AppUpdatePresenter extends BasePresenter<Void> implements AppUpdate
 
     public void start(boolean forceCheck) {
         mIsForceCheck = forceCheck;
-
-        // Quest build: updates are disabled, so the official build won't replace this one
-        if (UPDATES_DISABLED) {
-            if (forceCheck) {
-                MessageHelpers.showMessage(getContext(), "Updates are disabled in this build");
-            }
-            onFinish();
-            return;
-        }
 
         if (forceCheck) {
             LoadingManager.showLoading(getContext(), true);
