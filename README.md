@@ -12,6 +12,8 @@ What the fork adds:
 
 Install: download `SmartTubeQuest_arm64-v8a.apk` from [the latest release](https://github.com/netkot/SmartTube_VR/releases/tag/latest) and install it with `adb install` or SideQuest.
 
+The `MediaServiceCore` submodule comes from the fork [netkot/MediaServiceCore](https://github.com/netkot/MediaServiceCore) (branch `quest`), clone with `git clone --recursive`.
+
 Releases are made with `quest_release.py` (version bump, signed build, update manifest, GitHub release).
 
 The original README follows.

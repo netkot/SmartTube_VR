@@ -3,5 +3,5 @@
 	url = https://github.com/yuliskov/SharedModules
 [submodule "MediaServiceCore"]
 	path = MediaServiceCore
-	url = https://github.com/netkot/SmartTube_VR
-	branch = MediaServiceCore
+	url = https://github.com/netkot/MediaServiceCore
+	branch = quest
