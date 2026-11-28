@@ -12,7 +12,7 @@ Usage (from the SmartTube folder):
 Publishing also commits the version bump and the manifest ("Release <version>"), pushes HEAD to main
 and moves the "latest" tag there, so the release source archives match the published build.
 
-Every build also updates ../build/notes.txt (the mod description): the "Версия:" line and new "° ..." items
+Every build keeps only the latest SmartTubeVR_<version>_arm64-v8a.apk in ../build and updates ../build/notes.txt (the mod description): the "Версия:" line and new "° ..." items
 (the changelog lines, or -n lines instead; --no-note adds nothing).
 
 Needs: keystore.properties in this folder (release key), JDK 17 in ../jdk17, gh logged in.
@@ -133,6 +133,15 @@ def move_tag():
     git("push", "-f", "origin", "refs/tags/" + TAG)
 
 
+def remove_old_apks(keep):
+    """Only the latest build stays in ../build."""
+    for f in os.listdir(OUT_DIR):
+        path = os.path.join(OUT_DIR, f)
+        if f.startswith("SmartTubeVR_") and f.endswith("_%s.apk" % ABI) and os.path.isfile(path)                 and os.path.normcase(path) != os.path.normcase(keep):
+            os.remove(path)
+            print("Removed old build:", path)
+
+
 def update_notes(version_name, items):
     """Mod description: new version, new items appended as "° ..." (already listed ones are skipped)."""
     if not os.path.exists(NOTES):
@@ -193,6 +202,7 @@ def main():
     local_apk = os.path.join(OUT_DIR, "SmartTubeVR_%s_%s.apk" % (name, ABI))
     shutil.copyfile(apk, local_apk)
     print("APK:", local_apk)
+    remove_old_apks(local_apk)
     print("Manifest:", MANIFEST)
     update_notes(name, [] if args.no_note else (args.note or args.changelog))
 
