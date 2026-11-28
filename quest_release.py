@@ -1,5 +1,5 @@
 """
-SmartTube Quest release: version bump, signed release build, update manifest, GitHub release.
+SmartTube VR release: version bump, signed release build, update manifest, GitHub release.
 
 The app checks https://github.com/netkot/SmartTube_VR/releases/download/latest/smarttube_quest.json
 (common/src/ststable/res/values/update_urls.xml) and offers the update when the manifest has a bigger versionCode.
@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = "netkot/SmartTube_VR"
 TAG = "latest"
 ABI = "arm64-v8a"
-APK_ASSET = "SmartTubeQuest_%s.apk" % ABI
+APK_ASSET = "SmartTubeVR_%s.apk" % ABI
 MANIFEST_ASSET = "smarttube_quest.json"
 MANIFEST = os.path.join(ROOT, "quest", MANIFEST_ASSET)
 GRADLE = os.path.join(ROOT, "smarttubetv", "build.gradle")
@@ -98,13 +98,13 @@ def publish(apk, manifest_path):
     asset = os.path.join(asset_dir, APK_ASSET)
     shutil.copyfile(apk, asset)
     if subprocess.run(["gh", "release", "view", TAG, "-R", REPO], capture_output=True).returncode != 0:
-        run(["gh", "release", "create", TAG, "-R", REPO, "--title", "SmartTube Quest (latest)",
-             "--notes", "Latest SmartTube Quest build. The app updates itself from this release."])
+        run(["gh", "release", "create", TAG, "-R", REPO, "--title", "SmartTube VR (latest)",
+             "--notes", "Latest SmartTube VR build. The app updates itself from this release."])
     run(["gh", "release", "upload", TAG, asset, manifest_path, "-R", REPO, "--clobber"])
 
 
 def main():
-    parser = argparse.ArgumentParser(description="SmartTube Quest release")
+    parser = argparse.ArgumentParser(description="SmartTube VR release")
     parser.add_argument("-c", "--changelog", action="append", default=[], help="changelog line (repeat)")
     parser.add_argument("--version-name", help="version name, default: next -qN")
     parser.add_argument("--publish", action="store_true", help="upload the apk and manifest to GitHub")
@@ -138,7 +138,7 @@ def main():
     save_manifest(manifest)
 
     os.makedirs(OUT_DIR, exist_ok=True)
-    local_apk = os.path.join(OUT_DIR, "SmartTubeQuest_%s_%s.apk" % (name, ABI))
+    local_apk = os.path.join(OUT_DIR, "SmartTubeVR_%s_%s.apk" % (name, ABI))
     shutil.copyfile(apk, local_apk)
     print("APK:", local_apk)
     print("Manifest:", MANIFEST)

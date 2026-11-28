@@ -1,11 +1,11 @@
 {
   "package": {
-    "downloadUrl": "https://github.com/netkot/SmartTube_VR/releases/download/latest/SmartTubeQuest_arm64-v8a.apk",
+    "downloadUrl": "https://github.com/netkot/SmartTube_VR/releases/download/latest/SmartTubeVR_arm64-v8a.apk",
     "downloadUrlList": [
-      "https://github.com/netkot/SmartTube_VR/releases/download/latest/SmartTubeQuest_arm64-v8a.apk"
+      "https://github.com/netkot/SmartTube_VR/releases/download/latest/SmartTubeVR_arm64-v8a.apk"
     ],
     "downloadUrlList_arm64-v8a": [
-      "https://github.com/netkot/SmartTube_VR/releases/download/latest/SmartTubeQuest_arm64-v8a.apk"
+      "https://github.com/netkot/SmartTube_VR/releases/download/latest/SmartTubeVR_arm64-v8a.apk"
     ]
   },
   "32.85-q1": {
@@ -23,6 +23,15 @@
       "Исправлен треск звука при перемотке",
       "Оригинальная аудиодорожка по умолчанию",
       "Тихий повтор при ошибке 403"
+    ]
+  },
+  "32.85-q2": {
+    "versionCode": 2477,
+    "changelog": [
+      "Приложение переименовано в SmartTube VR"
+    ],
+    "changelog_ru": [
+      "Приложение переименовано в SmartTube VR"
     ]
   }
 }
