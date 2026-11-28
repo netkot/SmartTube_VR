@@ -12,6 +12,9 @@ Usage (from the SmartTube folder):
 Publishing also commits the version bump and the manifest ("Release <version>"), pushes HEAD to main
 and moves the "latest" tag there, so the release source archives match the published build.
 
+Every build also updates ../build/notes.txt (the mod description): the "Версия:" line and new "° ..." items
+(the changelog lines, or -n lines instead; --no-note adds nothing).
+
 Needs: keystore.properties in this folder (release key), JDK 17 in ../jdk17, gh logged in.
 The release history lives in quest/smarttube_quest.json (committed with the code).
 """
@@ -36,6 +39,7 @@ APK_DIR = os.path.join(ROOT, "smarttubetv", "build", "outputs", "apk", "ststable
 OUT_DIR = os.path.join(os.path.dirname(ROOT), "build")
 JDK = os.path.join(os.path.dirname(ROOT), "jdk17")
 DOWNLOAD_URL = "https://github.com/%s/releases/download/%s/%s" % (REPO, TAG, APK_ASSET)
+NOTES = os.path.join(OUT_DIR, "notes.txt")
 
 
 def read_gradle():
@@ -129,9 +133,31 @@ def move_tag():
     git("push", "-f", "origin", "refs/tags/" + TAG)
 
 
+def update_notes(version_name, items):
+    """Mod description: new version, new items appended as "° ..." (already listed ones are skipped)."""
+    if not os.path.exists(NOTES):
+        print("NOTE: %s not found, not updated" % NOTES)
+        return
+    with open(NOTES, "rb") as f:
+        raw = f.read()
+    crlf = b"\r\n" in raw
+    lines = raw.decode("utf-8").replace("\r\n", "\n").rstrip("\n").split("\n")
+    lines = ["Версия: " + version_name if line.startswith("Версия:") else line for line in lines]
+    for item in items:
+        bullet = "° " + item.rstrip(".") + "."
+        if bullet not in lines:
+            lines.append(bullet)
+    text = "\n".join(lines)
+    with open(NOTES, "wb") as f:
+        f.write((text.replace("\n", "\r\n") if crlf else text).encode("utf-8"))
+    print("Notes:", NOTES)
+
+
 def main():
     parser = argparse.ArgumentParser(description="SmartTube VR release")
     parser.add_argument("-c", "--changelog", action="append", default=[], help="changelog line (repeat)")
+    parser.add_argument("-n", "--note", action="append", default=[], help="notes.txt item instead of the changelog (repeat)")
+    parser.add_argument("--no-note", action="store_true", help="only update the version in notes.txt")
     parser.add_argument("--version-name", help="version name, default: next -qN")
     parser.add_argument("--publish", action="store_true", help="upload the apk and manifest to GitHub")
     parser.add_argument("--publish-only", action="store_true", help="upload the last build without building")
@@ -168,6 +194,7 @@ def main():
     shutil.copyfile(apk, local_apk)
     print("APK:", local_apk)
     print("Manifest:", MANIFEST)
+    update_notes(name, [] if args.no_note else (args.note or args.changelog))
 
     if args.publish:
         publish(apk, MANIFEST)
