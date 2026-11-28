@@ -1,3 +1,23 @@
+# SmartTube VR
+
+**This is a fork of [SmartTube](https://github.com/yuliskov/SmartTube) by [yuliskov](https://github.com/yuliskov)**, adapted for Android VR headsets (tested on Meta Quest 3). It is not affiliated with the original project. All credit for the app goes to the original author; please report problems of this fork here, not upstream.
+
+What the fork adds:
+
+- VR player (OpenXR): 180° and 360° videos (including stereo 3D) play inside a sphere, they open in VR automatically.
+- "180°/360° video quality" setting (the best quality the headset can decode by default).
+- Fixed audio loop/crackle on seek on Quest, original audio track by default.
+- Quiet retry on HTTP 403 while loading, no error dialog.
+- Own package `org.smarttube.quest`: installs next to the original SmartTube and updates itself from the [releases of this repository](https://github.com/netkot/SmartTube_VR/releases).
+
+Install: download `SmartTubeQuest_arm64-v8a.apk` from [the latest release](https://github.com/netkot/SmartTube_VR/releases/tag/latest) and install it with `adb install` or SideQuest.
+
+Releases are made with `quest_release.py` (version bump, signed build, update manifest, GitHub release).
+
+The original README follows.
+
+---
+
 [<img src="images/badge_fdroid.png" alt="Get it on F-Droid" height="80">](https://f-droid.org/packages/app.smarttube.fdroid/)
 [<img src="images/badge_github.png" alt="Get it on GitHub" height="80">](https://github.com/yuliskov/SmartTube/releases)
 

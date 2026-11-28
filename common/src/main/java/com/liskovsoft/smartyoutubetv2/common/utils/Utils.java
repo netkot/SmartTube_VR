@@ -114,6 +114,7 @@ public class Utils {
             "com.teamsmart.videomanager.tv",
             "org.smarttube.beta",
             "org.smarttube.stable",
+            "org.smarttube.quest", // Quest fork
             "app.smarttube.fdroid",
     };
     public static final String[] BACKUP_PREFS = {

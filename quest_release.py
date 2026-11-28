@@ -1,0 +1,151 @@
+"""
+SmartTube Quest release: version bump, signed release build, update manifest, GitHub release.
+
+The app checks https://github.com/netkot/SmartTube_VR/releases/download/latest/smarttube_quest.json
+(common/src/ststable/res/values/update_urls.xml) and offers the update when the manifest has a bigger versionCode.
+
+Usage (from the SmartTube folder):
+    python -I quest_release.py -c "First change" -c "Second change"      build only
+    python -I quest_release.py -c "..." --publish                       build and upload to GitHub
+    python -I quest_release.py --publish-only                           upload the last build again
+
+Needs: keystore.properties in this folder (release key), JDK 17 in ../jdk17, gh logged in.
+The release history lives in quest/smarttube_quest.json (committed with the code).
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+REPO = "netkot/SmartTube_VR"
+TAG = "latest"
+ABI = "arm64-v8a"
+APK_ASSET = "SmartTubeQuest_%s.apk" % ABI
+MANIFEST_ASSET = "smarttube_quest.json"
+MANIFEST = os.path.join(ROOT, "quest", MANIFEST_ASSET)
+GRADLE = os.path.join(ROOT, "smarttubetv", "build.gradle")
+APK_DIR = os.path.join(ROOT, "smarttubetv", "build", "outputs", "apk", "ststable", "release")
+OUT_DIR = os.path.join(os.path.dirname(ROOT), "build")
+JDK = os.path.join(os.path.dirname(ROOT), "jdk17")
+DOWNLOAD_URL = "https://github.com/%s/releases/download/%s/%s" % (REPO, TAG, APK_ASSET)
+
+
+def read_gradle():
+    with open(GRADLE, "rb") as f:
+        return f.read().decode("utf-8")
+
+
+def write_gradle(text):
+    with open(GRADLE, "wb") as f:
+        f.write(text.encode("utf-8"))
+
+
+def get_version(text):
+    code = int(re.search(r"^\s*versionCode (\d+)", text, re.M).group(1))
+    name = re.search(r'^\s*versionName "([^"]+)"', text, re.M).group(1)
+    return code, name
+
+
+def set_version(text, code, name):
+    text = re.sub(r"^(\s*versionCode )\d+", r"\g<1>%d" % code, text, count=1, flags=re.M)
+    return re.sub(r'^(\s*versionName )"[^"]+"', r'\g<1>"%s"' % name, text, count=1, flags=re.M)
+
+
+def next_name(name):
+    # 32.85-q1 -> 32.85-q2
+    m = re.match(r"^(.*-q)(\d+)$", name)
+    return "%s%d" % (m.group(1), int(m.group(2)) + 1) if m else name + "-q1"
+
+
+def load_manifest():
+    if os.path.exists(MANIFEST):
+        with open(MANIFEST, encoding="utf-8") as f:
+            return json.load(f)
+    return {}
+
+
+def save_manifest(manifest):
+    os.makedirs(os.path.dirname(MANIFEST), exist_ok=True)
+    with open(MANIFEST, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(manifest, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+
+
+def run(cmd, **kwargs):
+    print(">", " ".join(cmd))
+    subprocess.run(cmd, check=True, **kwargs)
+
+
+def build():
+    if not os.path.exists(os.path.join(ROOT, "keystore.properties")):
+        sys.exit("keystore.properties not found: the release must be signed with the release key")
+    env = dict(os.environ, JAVA_HOME=JDK)
+    gradlew = os.path.join(ROOT, "gradlew.bat" if os.name == "nt" else "gradlew")
+    run([gradlew, "assembleStstableRelease", "--no-daemon", "-q"], cwd=ROOT, env=env)
+    apks = [f for f in os.listdir(APK_DIR) if f.endswith("_%s.apk" % ABI)]
+    if len(apks) != 1:
+        sys.exit("Expected one %s apk in %s, found: %s" % (ABI, APK_DIR, apks))
+    return os.path.join(APK_DIR, apks[0])
+
+
+def publish(apk, manifest_path):
+    asset_dir = os.path.join(OUT_DIR, "release")
+    os.makedirs(asset_dir, exist_ok=True)
+    asset = os.path.join(asset_dir, APK_ASSET)
+    shutil.copyfile(apk, asset)
+    if subprocess.run(["gh", "release", "view", TAG, "-R", REPO], capture_output=True).returncode != 0:
+        run(["gh", "release", "create", TAG, "-R", REPO, "--title", "SmartTube Quest (latest)",
+             "--notes", "Latest SmartTube Quest build. The app updates itself from this release."])
+    run(["gh", "release", "upload", TAG, asset, manifest_path, "-R", REPO, "--clobber"])
+
+
+def main():
+    parser = argparse.ArgumentParser(description="SmartTube Quest release")
+    parser.add_argument("-c", "--changelog", action="append", default=[], help="changelog line (repeat)")
+    parser.add_argument("--version-name", help="version name, default: next -qN")
+    parser.add_argument("--publish", action="store_true", help="upload the apk and manifest to GitHub")
+    parser.add_argument("--publish-only", action="store_true", help="upload the last build without building")
+    args = parser.parse_args()
+
+    if args.publish_only:
+        apks = [os.path.join(APK_DIR, f) for f in os.listdir(APK_DIR) if f.endswith("_%s.apk" % ABI)]
+        publish(apks[0], MANIFEST)
+        return
+
+    if not args.changelog:
+        sys.exit("Give at least one changelog line: -c \"...\"")
+
+    manifest = load_manifest()
+    text = read_gradle()
+    code, name = get_version(text)
+    released = {v.get("versionCode") for k, v in manifest.items() if k != "package"}
+    if code in released:  # this version is already out: next one
+        code, name = code + 1, next_name(name)
+    if args.version_name:
+        name = args.version_name
+    write_gradle(set_version(text, code, name))
+    print("Version: %s (%d)" % (name, code))
+
+    apk = build()
+
+    manifest["package"] = {"downloadUrl": DOWNLOAD_URL, "downloadUrlList": [DOWNLOAD_URL],
+                           "downloadUrlList_" + ABI: [DOWNLOAD_URL]}
+    manifest[name] = {"versionCode": code, "changelog": args.changelog, "changelog_ru": args.changelog}
+    save_manifest(manifest)
+
+    os.makedirs(OUT_DIR, exist_ok=True)
+    local_apk = os.path.join(OUT_DIR, "SmartTubeQuest_%s_%s.apk" % (name, ABI))
+    shutil.copyfile(apk, local_apk)
+    print("APK:", local_apk)
+    print("Manifest:", MANIFEST)
+
+    if args.publish:
+        publish(apk, MANIFEST)
+
+
+if __name__ == "__main__":
+    main()

@@ -31,8 +31,8 @@ if (keystorePropertiesFile.exists()) {
 }
 
 // The first letter of the flavor name must be in uppercase
-if (new File("${projectDir}/google-services.json").exists() && (getGradle().getStartParameter().getTaskRequests().toString().contains("Stbeta") ||
-        getGradle().getStartParameter().getTaskRequests().toString().contains("Ststable"))) {
+// Quest fork: not for Ststable (own package, the original's Firebase project must not get our crashes)
+if (new File("${projectDir}/google-services.json").exists() && getGradle().getStartParameter().getTaskRequests().toString().contains("Stbeta")) {
     // Google Services Gradle plugin (transforms google-services.json file)
     apply plugin: 'com.google.gms.google-services'
 
@@ -57,8 +57,9 @@ android {
         applicationId "app.smarttube"
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
-        versionCode 2475
-        versionName "32.85"
+        // Quest fork: own version line (see quest_release.py), the updater compares versionCode only
+        versionCode 2476
+        versionName "32.85-q1"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
 
@@ -164,7 +165,8 @@ android {
             targetSdkVersion project.properties.compileSdkVersion
         }
         ststable {
-            applicationId "org.smarttube.stable"
+            // Quest fork: own package, installs next to the original SmartTube, updates from its own releases
+            applicationId "org.smarttube.quest"
             targetSdkVersion project.properties.compileSdkVersion
         }
         stfdroid {
