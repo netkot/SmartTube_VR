@@ -20,7 +20,28 @@ public final class QuestVr {
         void onVrFinished();
     }
 
+    /**
+     * Video quality for the VR control panel (the app's own format selection). Called on the main thread.
+     */
+    public interface QualityControl {
+        /**
+         * Names of the available qualities, best first.
+         */
+        java.util.List<String> getQualities();
+
+        /**
+         * Index of the selected one in the last {@link #getQualities()}, -1 if none.
+         */
+        int getSelectedQuality();
+
+        void selectQuality(int index);
+    }
+
     private QuestVr() {
+    }
+
+    public static void setQualityControl(QualityControl control) {
+        VrSession.setQualityControl(control);
     }
 
     /**
@@ -54,6 +75,13 @@ public final class QuestVr {
      */
     public static void setProjectionHint(String projectionType) {
         VrSession.setProjectionHint(projectionType);
+    }
+
+    /**
+     * Title of the current video, shown on the VR control panel.
+     */
+    public static void setVideoTitle(String title) {
+        VrSession.setTitle(title);
     }
 
     /**

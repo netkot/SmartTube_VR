@@ -63,6 +63,14 @@ constexpr float SCREEN_DISTANCE = 3.0f;
 constexpr float SCREEN_MAX_WIDTH = 4.2f;
 constexpr float SCREEN_MAX_HEIGHT = 2.6f;
 
+// Control panel (drawn by VrControlPanel.java into a texture): placed in front of the user when opened
+constexpr float PANEL_WIDTH = 1.6f;       // meters, keep the aspect in sync with VrControlPanel (1600x800 px)
+constexpr float PANEL_HEIGHT = 0.8f;
+constexpr float PANEL_DISTANCE = 1.7f;
+constexpr float PANEL_DROP = 0.3f;        // panel center below the eyes
+constexpr float PANEL_HIDE_SECONDS = 5.0f;
+constexpr float RAY_LENGTH = 2.5f;
+
 // Loading spinner: head-locked, straight ahead
 constexpr float SPINNER_DISTANCE = 2.0f;
 constexpr float SPINNER_SIZE = 0.22f; // full width, meters
@@ -258,6 +266,46 @@ void main() {
 }
 )";
 
+// Control panel: Android bitmap (premultiplied alpha, sRGB) -> linear premultiplied
+const char *kPanelFs = R"(#version 300 es
+precision mediump float;
+uniform sampler2D uTexture;
+in vec2 vUv;
+out vec4 outColor;
+void main() {
+    vec4 c = texture(uTexture, vUv);
+    vec3 rgb = c.a > 0.0 ? c.rgb / c.a : vec3(0.0);
+    outColor = vec4(pow(rgb, vec3(2.2)) * c.a, c.a);
+}
+)";
+
+// Controller ray and its dot
+const char *kColorVs = R"(#version 300 es
+layout(location = 0) in vec3 aPos;
+uniform mat4 uMvp;
+uniform float uPointSize;
+void main() {
+    gl_PointSize = uPointSize;
+    gl_Position = uMvp * vec4(aPos, 1.0);
+}
+)";
+
+const char *kColorFs = R"(#version 300 es
+precision mediump float;
+uniform vec4 uColor;
+uniform float uRound; // 1 = round point (the ray's dot), 0 = line
+out vec4 outColor;
+void main() {
+    float a = uColor.a;
+    if (uRound > 0.5) {
+        float r = length(gl_PointCoord - vec2(0.5)) * 2.0;
+        a *= 1.0 - smoothstep(0.75, 1.0, r);
+        if (a <= 0.0) discard;
+    }
+    outColor = vec4(uColor.rgb * a, a);
+}
+)";
+
 // ---------------------------------------------------------------------------------------------
 // Meshes
 // ---------------------------------------------------------------------------------------------
@@ -310,6 +358,16 @@ MeshData buildSpinnerQuad() {
     return mesh;
 }
 
+// Control panel quad around its own origin. Bitmap row 0 (top) is t = 0.
+MeshData buildPanelQuad() {
+    const float x = PANEL_WIDTH / 2, y = PANEL_HEIGHT / 2;
+    MeshData mesh;
+    mesh.vertices = {-x, y, 0, -x, -y, 0, x, y, 0, x, -y, 0};
+    mesh.texCoords = {0, 0, 0, 1, 1, 0, 1, 1};
+    mesh.drawMode = DRAW_MODE_TRIANGLES_STRIP;
+    return mesh;
+}
+
 // Model matrix of a pose (rotation + translation), column-major.
 Mat4 modelFromPose(const XrQuaternionf &q, const XrVector3f &p) {
     const float x = q.x, y = q.y, z = q.z, w = q.w;
@@ -321,8 +379,9 @@ Mat4 modelFromPose(const XrQuaternionf &q, const XrVector3f &p) {
     return m;
 }
 
-// Flat virtual screen in front of the user. aspect = width / height of one eye's picture.
-MeshData buildScreen(float aspect) {
+// Virtual screen in front of the user. aspect = width / height of one eye's picture.
+// radius > 0: curved screen, a part of a cylinder around the viewer (the screen's origin is its center, +z to the viewer).
+MeshData buildScreen(float aspect, float radius) {
     float w = SCREEN_MAX_WIDTH;
     float h = w / aspect;
     if (h > SCREEN_MAX_HEIGHT) {
@@ -331,6 +390,20 @@ MeshData buildScreen(float aspect) {
     }
     const float x = w / 2, y = h / 2, z = 0; // placed in the room by App::screenModel
     MeshData mesh;
+    if (radius > 0) {
+        const int columns = 64;
+        const float arc = w / radius; // the screen's width is the arc length
+        for (int i = 0; i <= columns; i++) {
+            const float u = (float) i / columns;
+            const float a = (u - 0.5f) * arc;
+            const float px = radius * sinf(a);
+            const float pz = radius * (1 - cosf(a));
+            mesh.vertices.insert(mesh.vertices.end(), {px, y, pz, px, -y, pz});
+            mesh.texCoords.insert(mesh.texCoords.end(), {u, 1, u, 0});
+        }
+        mesh.drawMode = DRAW_MODE_TRIANGLES_STRIP;
+        return mesh;
+    }
     // Triangle strip: top-left, bottom-left, top-right, bottom-right. v = 0 is the bottom of the frame (ExoPlayer meshes).
     mesh.vertices = {-x, y, z, -x, -y, z, x, y, z, x, -y, z};
     mesh.texCoords = {0, 1, 0, 0, 1, 1, 1, 0};
@@ -354,6 +427,8 @@ struct SceneConfig {
     MeshData right;
     int stereoMode = STEREO_MODE_MONO;
     bool flat = true;
+    float aspect = 16.0f / 9.0f; // flat: the mesh is built on the render thread (curved depends on the distance)
+    bool curved = false;
 };
 
 struct App {
@@ -365,6 +440,11 @@ struct App {
     jmethodID releaseVideoTexture = nullptr;
     jmethodID onVrInput = nullptr;
     jmethodID onNativeExit = nullptr;
+    jmethodID updatePanelTexture = nullptr;
+    jmethodID panelHitTest = nullptr;
+    jmethodID onPanelHover = nullptr;
+    jmethodID onPanelClick = nullptr;
+    jmethodID onPanelVisible = nullptr;
 
     std::thread thread;
     std::atomic<bool> destroyRequested{false};
@@ -413,6 +493,30 @@ struct App {
     XrVector3f screenPos{0, 0, -SCREEN_DISTANCE};
     XrVector3f headPos{0, 0, 0};      // last known head position (between the eyes)
     Mat4 screenModel{};
+    float screenAspect = 16.0f / 9.0f;
+    bool screenCurved = false;
+    float screenRadius = 0;           // curvature of the current mesh, 0 = flat
+    XrVector3f headForward{0, 0, -1};
+    std::atomic<bool> recenterRequested{false};
+
+    // Control panel
+    GLuint panelProgram = 0;
+    GLint panelMvpLoc = -1, panelSamplerLoc = -1;
+    GLuint colorProgram = 0;
+    GLint colorMvpLoc = -1, colorColorLoc = -1, colorPointSizeLoc = -1, colorRoundLoc = -1;
+    GLuint panelTexture = 0;
+    GpuMesh panelMesh;
+    bool panelVisible = false;
+    bool panelTextureReady = false;
+    std::atomic<bool> panelPinned{false};  // paused / menu open: no auto-hide
+    std::chrono::steady_clock::time_point panelActivity;
+    Mat4 panelModel{};
+    int rayHand = 1;                       // the hand that pressed last
+    bool rayValid = false;
+    XrVector3f rayStart{}, rayEnd{};
+    bool rayOnPanel = false;
+    float rayU = 0, rayV = 0;
+    int hoverId = -1;                      // panel element under the ray, -1 = none
 
     // EGL / GL
     EGLDisplay display = EGL_NO_DISPLAY;
@@ -463,6 +567,11 @@ bool initJni(App &app) {
     app.releaseVideoTexture = app.env->GetMethodID(cls, "releaseVideoTexture", "()V");
     app.onVrInput = app.env->GetMethodID(cls, "onVrInput", "(I)V");
     app.onNativeExit = app.env->GetMethodID(cls, "onNativeExit", "()V");
+    app.updatePanelTexture = app.env->GetMethodID(cls, "updatePanelTexture", "(I)Z");
+    app.panelHitTest = app.env->GetMethodID(cls, "panelHitTest", "(FF)I");
+    app.onPanelHover = app.env->GetMethodID(cls, "onPanelHover", "(I)V");
+    app.onPanelClick = app.env->GetMethodID(cls, "onPanelClick", "(IFF)V");
+    app.onPanelVisible = app.env->GetMethodID(cls, "onPanelVisible", "(Z)V");
     app.env->DeleteLocalRef(cls);
     if (app.env->ExceptionCheck()) {
         app.env->ExceptionDescribe();
@@ -470,7 +579,8 @@ bool initJni(App &app) {
         return false;
     }
     return app.onVideoTextureCreated && app.updateVideoTexture && app.releaseVideoTexture && app.onVrInput &&
-           app.onNativeExit;
+           app.onNativeExit && app.updatePanelTexture && app.panelHitTest && app.onPanelHover && app.onPanelClick &&
+           app.onPanelVisible;
 }
 
 // --- EGL ---
@@ -530,9 +640,25 @@ void destroyEgl(App &app) {
 bool initScene(App &app) {
     app.videoProgram = linkProgram(kVideoVs, kVideoFs);
     app.spinnerProgram = linkProgram(kSpinnerVs, kSpinnerFs);
-    if (!app.videoProgram || !app.spinnerProgram) {
+    app.panelProgram = linkProgram(kSpinnerVs, kPanelFs);
+    app.colorProgram = linkProgram(kColorVs, kColorFs);
+    if (!app.videoProgram || !app.spinnerProgram || !app.panelProgram || !app.colorProgram) {
         return false;
     }
+    app.panelMvpLoc = glGetUniformLocation(app.panelProgram, "uMvp");
+    app.panelSamplerLoc = glGetUniformLocation(app.panelProgram, "uTexture");
+    app.colorMvpLoc = glGetUniformLocation(app.colorProgram, "uMvp");
+    app.colorColorLoc = glGetUniformLocation(app.colorProgram, "uColor");
+    app.colorPointSizeLoc = glGetUniformLocation(app.colorProgram, "uPointSize");
+    app.colorRoundLoc = glGetUniformLocation(app.colorProgram, "uRound");
+    uploadMesh(app.panelMesh, buildPanelQuad());
+    glGenTextures(1, &app.panelTexture);
+    glBindTexture(GL_TEXTURE_2D, app.panelTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glBindTexture(GL_TEXTURE_2D, 0);
     app.videoMvpLoc = glGetUniformLocation(app.videoProgram, "uMvp");
     app.videoTexMatrixLoc = glGetUniformLocation(app.videoProgram, "uTexMatrix");
     app.videoSamplerLoc = glGetUniformLocation(app.videoProgram, "uTexture");
@@ -565,6 +691,11 @@ void destroyScene(App &app) {
     // Java side releases SurfaceTexture/Surface while our GL context is still current
     callJavaVoid(app, app.releaseVideoTexture);
     destroyGpuMesh(app.spinnerMesh);
+    destroyGpuMesh(app.panelMesh);
+    if (app.panelTexture) glDeleteTextures(1, &app.panelTexture);
+    if (app.panelProgram) glDeleteProgram(app.panelProgram);
+    if (app.colorProgram) glDeleteProgram(app.colorProgram);
+    app.panelTexture = app.panelProgram = app.colorProgram = 0;
     destroyGpuMesh(app.leftMesh);
     destroyGpuMesh(app.rightMesh);
     if (app.videoTexture) glDeleteTextures(1, &app.videoTexture);
@@ -573,6 +704,8 @@ void destroyScene(App &app) {
     if (app.spinnerProgram) glDeleteProgram(app.spinnerProgram);
     app.videoTexture = app.fbo = app.videoProgram = app.spinnerProgram = 0;
 }
+
+void rebuildScreen(App &app);
 
 void applyPendingScene(App &app) {
     SceneConfig scene;
@@ -585,10 +718,16 @@ void applyPendingScene(App &app) {
         app.pendingScene = SceneConfig();
         app.scenePending = false;
     }
-    uploadMesh(app.leftMesh, scene.left);
-    uploadMesh(app.rightMesh, scene.right);
     app.stereoMode = scene.stereoMode;
     app.flat = scene.flat;
+    if (scene.flat) {
+        app.screenAspect = scene.aspect;
+        app.screenCurved = scene.curved;
+        rebuildScreen(app);
+    } else {
+        uploadMesh(app.leftMesh, scene.left);
+        uploadMesh(app.rightMesh, scene.right);
+    }
     app.sceneReady = true;
     LOGI("Scene: %s, stereoMode=%d, vertices L/R=%d/%d", scene.flat ? "flat" : "sphere", scene.stereoMode,
          (int) app.leftMesh.count, (int) app.rightMesh.count);
@@ -638,6 +777,43 @@ void renderEye(App &app, GLuint colorTexture, int width, int height, const XrVie
         glUniformMatrix4fv(app.spinnerMvpLoc, 1, GL_FALSE, mvp.m);
         glUniform1f(app.spinnerTimeLoc, time);
         drawMesh(app.spinnerMesh);
+        glDisable(GL_BLEND);
+    }
+
+    if (app.panelVisible && app.panelTextureReady) {
+        const Mat4 viewProj = multiply(proj, viewFromPose(view.pose, true));
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA); // premultiplied
+        Mat4 mvp = multiply(viewProj, app.panelModel);
+        glUseProgram(app.panelProgram);
+        glUniformMatrix4fv(app.panelMvpLoc, 1, GL_FALSE, mvp.m);
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, app.panelTexture);
+        glUniform1i(app.panelSamplerLoc, 0);
+        drawMesh(app.panelMesh);
+        glBindTexture(GL_TEXTURE_2D, 0);
+
+        if (app.rayValid) {
+            const float line[6] = {app.rayStart.x, app.rayStart.y, app.rayStart.z, app.rayEnd.x, app.rayEnd.y, app.rayEnd.z};
+            glUseProgram(app.colorProgram);
+            glUniformMatrix4fv(app.colorMvpLoc, 1, GL_FALSE, viewProj.m);
+            glBindVertexArray(0);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            glEnableVertexAttribArray(0);
+            glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 0, line);
+            glUniform4f(app.colorColorLoc, 1, 1, 1, 0.45f);
+            glUniform1f(app.colorPointSizeLoc, 1);
+            glUniform1f(app.colorRoundLoc, 0);
+            glLineWidth(3);
+            glDrawArrays(GL_LINES, 0, 2);
+            if (app.rayOnPanel) {
+                glUniform4f(app.colorColorLoc, 1, 1, 1, 0.95f);
+                glUniform1f(app.colorPointSizeLoc, 14);
+                glUniform1f(app.colorRoundLoc, 1);
+                glDrawArrays(GL_POINTS, 1, 1);
+            }
+            glDisableVertexAttribArray(0);
+        }
         glDisable(GL_BLEND);
     }
 
@@ -795,21 +971,51 @@ float length(const XrVector3f &v) {
     return sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
 }
 
-// Screen at app.screenPos facing the viewer, kept upright (no roll)
-void updateScreenModel(App &app) {
-    XrVector3f z{app.headPos.x - app.screenPos.x, app.headPos.y - app.screenPos.y, app.headPos.z - app.screenPos.z};
+// Model at pos facing the viewer's head, kept upright (no roll)
+Mat4 facingModel(const XrVector3f &pos, const XrVector3f &head) {
+    XrVector3f z{head.x - pos.x, head.y - pos.y, head.z - pos.z};
     const float dist = length(z);
     z = dist > 0.01f ? XrVector3f{z.x / dist, z.y / dist, z.z / dist} : XrVector3f{0, 0, 1};
     XrVector3f x{z.z, 0, -z.x}; // up x z
     const float xl = length(x);
     x = xl > 0.001f ? XrVector3f{x.x / xl, 0, x.z / xl} : XrVector3f{1, 0, 0};
     const XrVector3f y{z.y * x.z - z.z * x.y, z.z * x.x - z.x * x.z, z.x * x.y - z.y * x.x};
-    Mat4 &m = app.screenModel;
-    m = Mat4{};
+    Mat4 m{};
     m.m[0] = x.x; m.m[1] = x.y; m.m[2] = x.z;
     m.m[4] = y.x; m.m[5] = y.y; m.m[6] = y.z;
     m.m[8] = z.x; m.m[9] = z.y; m.m[10] = z.z;
-    m.m[12] = app.screenPos.x; m.m[13] = app.screenPos.y; m.m[14] = app.screenPos.z; m.m[15] = 1;
+    m.m[12] = pos.x; m.m[13] = pos.y; m.m[14] = pos.z; m.m[15] = 1;
+    return m;
+}
+
+void updateScreenModel(App &app) {
+    app.screenModel = facingModel(app.screenPos, app.headPos);
+}
+
+// In front of the user (horizontal direction of the gaze)
+XrVector3f inFront(App &app, float distance, float drop) {
+    XrVector3f f{app.headForward.x, 0, app.headForward.z};
+    const float len = length(f);
+    f = len > 0.01f ? XrVector3f{f.x / len, 0, f.z / len} : XrVector3f{0, 0, -1};
+    return {app.headPos.x + f.x * distance, app.headPos.y - drop, app.headPos.z + f.z * distance};
+}
+
+// Flat screen mesh: the curved one is a cylinder around the viewer, its radius follows the screen distance
+void rebuildScreen(App &app) {
+    const XrVector3f d{app.screenPos.x - app.headPos.x, app.screenPos.y - app.headPos.y, app.screenPos.z - app.headPos.z};
+    const float radius = app.screenCurved ? std::max(1.0f, length(d)) : 0;
+    const MeshData mesh = buildScreen(app.screenAspect, radius);
+    uploadMesh(app.leftMesh, mesh);
+    uploadMesh(app.rightMesh, mesh);
+    app.screenRadius = radius;
+}
+
+void recenterScreen(App &app) {
+    app.screenPos = inFront(app, SCREEN_DISTANCE, 0);
+    updateScreenModel(app);
+    if (app.flat && app.screenCurved) {
+        rebuildScreen(app);
+    }
 }
 
 bool createSession(App &app) {
@@ -1009,8 +1215,110 @@ constexpr float SCREEN_MIN_DISTANCE = 0.6f;
 constexpr float SCREEN_MAX_DISTANCE = 15.0f;
 constexpr float DISTANCE_SPEED = 1.2f;      // share of the distance per second at full stick
 
+void callJavaInt(App &app, jmethodID method, jint value) {
+    app.env->CallVoidMethod(app.activity, method, value);
+    if (app.env->ExceptionCheck()) {
+        app.env->ExceptionDescribe();
+        app.env->ExceptionClear();
+    }
+}
+
+void setHover(App &app, int id) {
+    if (app.hoverId != id) {
+        app.hoverId = id;
+        callJavaInt(app, app.onPanelHover, id);
+    }
+}
+
+void showPanel(App &app, bool show) {
+    if (app.panelVisible == show) {
+        return;
+    }
+    app.panelVisible = show;
+    app.panelActivity = std::chrono::steady_clock::now();
+    if (show) {
+        app.panelModel = facingModel(inFront(app, PANEL_DISTANCE, PANEL_DROP), app.headPos);
+    } else {
+        setHover(app, -1);
+        app.rayOnPanel = false;
+    }
+    app.env->CallVoidMethod(app.activity, app.onPanelVisible, (jboolean) show);
+    if (app.env->ExceptionCheck()) {
+        app.env->ExceptionDescribe();
+        app.env->ExceptionClear();
+    }
+}
+
+// Short trigger click outside the panel's controls: show / hide the panel
 void onScreenClick(App &app) {
-    sendInput(app, INPUT_PLAY_PAUSE); // TODO: the control panel
+    showPanel(app, !app.panelVisible);
+}
+
+// Ray of the active hand against the panel: hover, the dot, auto-hide
+void updatePanelRay(App &app, XrTime displayTime) {
+    app.rayValid = false;
+    app.rayOnPanel = false;
+    if (!app.panelVisible) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    XrPosef aim;
+    int id = -1;
+    if (locateAim(app, app.rayHand, displayTime, &aim)) {
+        const XrVector3f o = aim.position;
+        const XrVector3f d = rotate(aim.orientation, {0, 0, -1});
+        app.rayValid = true;
+        app.rayStart = o;
+        app.rayEnd = {o.x + d.x * RAY_LENGTH, o.y + d.y * RAY_LENGTH, o.z + d.z * RAY_LENGTH};
+
+        const float *m = app.panelModel.m;
+        const XrVector3f X{m[0], m[1], m[2]}, Y{m[4], m[5], m[6]}, Z{m[8], m[9], m[10]}, P{m[12], m[13], m[14]};
+        const float denom = d.x * Z.x + d.y * Z.y + d.z * Z.z;
+        if (fabsf(denom) > 1e-4f) {
+            const float t = ((P.x - o.x) * Z.x + (P.y - o.y) * Z.y + (P.z - o.z) * Z.z) / denom;
+            if (t > 0) {
+                const XrVector3f h{o.x + d.x * t, o.y + d.y * t, o.z + d.z * t};
+                const XrVector3f r{h.x - P.x, h.y - P.y, h.z - P.z};
+                const float u = (r.x * X.x + r.y * X.y + r.z * X.z) / PANEL_WIDTH + 0.5f;
+                const float v = 0.5f - (r.x * Y.x + r.y * Y.y + r.z * Y.z) / PANEL_HEIGHT;
+                if (u >= 0 && u <= 1 && v >= 0 && v <= 1) {
+                    id = app.env->CallIntMethod(app.activity, app.panelHitTest, u, v);
+                    if (app.env->ExceptionCheck()) {
+                        app.env->ExceptionDescribe();
+                        app.env->ExceptionClear();
+                        id = -1;
+                    }
+                    if (id >= 0) {
+                        app.rayOnPanel = true;
+                        app.rayU = u;
+                        app.rayV = v;
+                        app.rayEnd = h;
+                    }
+                }
+            }
+        }
+    }
+    setHover(app, id);
+    if (id >= 0 || app.panelPinned || app.grabHand >= 0) {
+        app.panelActivity = now;
+    } else if (std::chrono::duration<float>(now - app.panelActivity).count() > PANEL_HIDE_SECONDS) {
+        showPanel(app, false);
+    }
+}
+
+void updatePanelTexture(App &app) {
+    if (!app.panelVisible) {
+        return;
+    }
+    jboolean updated = app.env->CallBooleanMethod(app.activity, app.updatePanelTexture, (jint) app.panelTexture);
+    if (app.env->ExceptionCheck()) {
+        app.env->ExceptionDescribe();
+        app.env->ExceptionClear();
+        return;
+    }
+    if (updated) {
+        app.panelTextureReady = true;
+    }
 }
 
 void handleScreenGrab(App &app, XrTime displayTime) {
@@ -1027,6 +1335,9 @@ void handleScreenGrab(App &app, XrTime displayTime) {
                 onScreenClick(app);
             }
             app.grabHand = -1;
+            if (app.flat && app.screenCurved) {
+                rebuildScreen(app); // the curvature follows the new distance
+            }
             return;
         }
         XrPosef aim;
@@ -1075,6 +1386,19 @@ void handleScreenGrab(App &app, XrTime displayTime) {
             continue;
         }
         app.grabArmed[hand] = false;
+        if (app.rayHand != hand) {
+            app.rayHand = hand; // the ray follows the hand in use
+            updatePanelRay(app, displayTime);
+        }
+        if (trigger && !grip && app.panelVisible && app.rayOnPanel && app.hoverId >= 0) {
+            app.panelActivity = std::chrono::steady_clock::now();
+            app.env->CallVoidMethod(app.activity, app.onPanelClick, (jint) app.hoverId, app.rayU, app.rayV);
+            if (app.env->ExceptionCheck()) {
+                app.env->ExceptionDescribe();
+                app.env->ExceptionClear();
+            }
+            return;
+        }
         XrPosef aim;
         if (!app.flat || !locateAim(app, hand, displayTime, &aim)) {
             // Sphere: nothing to move, the trigger is a click
@@ -1117,6 +1441,10 @@ void handleInput(App &app, XrTime displayTime) {
         sendInput(app, INPUT_NEXT_MODE);
     }
 
+    if (app.recenterRequested.exchange(false)) {
+        recenterScreen(app);
+    }
+    updatePanelRay(app, displayTime);
     handleScreenGrab(app, displayTime);
     if (app.grabHand >= 0) {
         return; // the thumbstick is the distance while dragging, no seeking
@@ -1163,6 +1491,7 @@ void renderFrame(App &app) {
     handleInput(app, frameState.predictedDisplayTime);
     applyPendingScene(app);
     latchVideoFrame(app);
+    updatePanelTexture(app);
 
     std::vector<XrCompositionLayerProjectionView> projectionViews;
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
@@ -1194,6 +1523,7 @@ void renderFrame(App &app) {
                            head.z - rot.m[10] * SPINNER_DISTANCE};
             app.spinnerModel = modelFromPose(q, pos);
             app.headPos = head;
+            app.headForward = rotate(q, {0, 0, -1});
 
             projectionViews.resize(viewCount, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW});
             for (uint32_t i = 0; i < viewCount; i++) {
@@ -1350,11 +1680,21 @@ Java_com_liskovsoft_questvr_VrPlayerActivity_nativeSetMesh(JNIEnv *env, jclass, 
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_liskovsoft_questvr_VrPlayerActivity_nativeSetFlat(JNIEnv *, jclass, jlong handle, jint stereoMode,
-                                                         jfloat aspect) {
+                                                         jfloat aspect, jboolean curved) {
     SceneConfig scene;
-    scene.left = buildScreen(aspect > 0.1f ? aspect : 16.0f / 9.0f);
-    scene.right = scene.left;
+    scene.aspect = aspect > 0.1f ? aspect : 16.0f / 9.0f;
+    scene.curved = curved;
     scene.stereoMode = stereoMode;
     scene.flat = true;
     postScene(reinterpret_cast<App *>(handle), std::move(scene));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_liskovsoft_questvr_VrPlayerActivity_nativeRecenter(JNIEnv *, jclass, jlong handle) {
+    reinterpret_cast<App *>(handle)->recenterRequested = true;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_liskovsoft_questvr_VrPlayerActivity_nativeSetPanelPinned(JNIEnv *, jclass, jlong handle, jboolean pinned) {
+    reinterpret_cast<App *>(handle)->panelPinned = pinned;
 }

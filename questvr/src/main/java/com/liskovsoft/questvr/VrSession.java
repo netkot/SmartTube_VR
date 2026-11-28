@@ -9,6 +9,8 @@ final class VrSession {
     private static SimpleExoPlayer sPlayer;
     private static QuestVr.Callback sCallback;
     private static volatile String sProjectionHint;
+    private static volatile String sTitle;
+    private static QuestVr.QualityControl sQualityControl;
 
     private VrSession() {
     }
@@ -20,6 +22,22 @@ final class VrSession {
 
     static void setProjectionHint(String projectionType) {
         sProjectionHint = projectionType;
+    }
+
+    static void setQualityControl(QuestVr.QualityControl control) {
+        sQualityControl = control;
+    }
+
+    static QuestVr.QualityControl getQualityControl() {
+        return sQualityControl;
+    }
+
+    static void setTitle(String title) {
+        sTitle = title;
+    }
+
+    static String getTitle() {
+        return sTitle;
     }
 
     static String getProjectionHint() {

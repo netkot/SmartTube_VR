@@ -5,11 +5,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.SurfaceTexture;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.util.Log;
 import android.view.Surface;
 
 import com.google.android.exoplayer2.C;
 import com.google.android.exoplayer2.Format;
+import com.google.android.exoplayer2.PlaybackParameters;
 import com.google.android.exoplayer2.Player;
 import com.google.android.exoplayer2.SimpleExoPlayer;
 import com.google.android.exoplayer2.video.VideoFrameMetadataListener;
@@ -44,6 +47,15 @@ public class VrPlayerActivity extends Activity {
     private static final int MODE_FLAT_LEFT_RIGHT = 5;
     private static final int MODE_FLAT_TOP_BOTTOM = 6;
     private static final String[] MODE_NAMES = {"Auto", "Flat", "360", "360 3D TB", "180 3D SBS", "Flat 3D SBS", "Flat 3D TB"};
+    private static final String[] MODE_NAMES_RU = {"Авто", "Плоское", "360", "360 3D верх-низ", "180 3D бок о бок",
+            "Плоское 3D бок о бок", "Плоское 3D верх-низ"};
+    private static final float[] SPEEDS = {0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f};
+    private static final long PANEL_REFRESH_MS = 250;
+    // Screen aspect ratio override (one eye's picture), 0 = from the video
+    private static final float[] ASPECTS = {0, 16f / 9, 4f / 3, 21f / 9, 1f, 9f / 16};
+    private static final String[] ASPECT_NAMES = {"Auto", "16:9", "4:3", "21:9", "1:1", "9:16"};
+    private static final String PREFS = "questvr";
+    private static final String PREF_CURVED = "curved_screen";
 
     private long mNativeHandle;
     private boolean mReturnStarted;
@@ -55,8 +67,17 @@ public class VrPlayerActivity extends Activity {
     private volatile boolean mDestroyed;
 
     private int mMode = MODE_AUTO;
+    private int mAspectIndex; // ASPECTS, per VR session
+    private boolean mCurved;  // remembered
     private Format mLastFormat; // from the playback thread
     private float mVideoAspect = 16f / 9f;
+
+    // Control panel (shown by a short trigger click, see questvr.cpp)
+    private final VrControlPanel mPanel = new VrControlPanel();
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private boolean mPanelVisible;
+    private boolean mPanelPinned;
+    private final Runnable mPanelRefresh = this::refreshPanel;
 
     static void start(Context context) {
         Intent intent = new Intent(context, VrPlayerActivity.class);
@@ -90,6 +111,7 @@ public class VrPlayerActivity extends Activity {
         }
         mLastFormat = format;
 
+        mCurved = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean(PREF_CURVED, false);
         mNativeHandle = nativeCreate(this);
         applyProjection();
 
@@ -130,6 +152,7 @@ public class VrPlayerActivity extends Activity {
     protected void onDestroy() {
         Log.d(TAG, "onDestroy");
         mDestroyed = true;
+        mHandler.removeCallbacksAndMessages(null);
 
         if (mPlayer != null) {
             mPlayer.removeVideoListener(mVideoListener);
@@ -146,6 +169,7 @@ public class VrPlayerActivity extends Activity {
             nativeDestroy(mNativeHandle); // waits for the render thread, which releases the video texture
             mNativeHandle = 0;
         }
+        mPanel.recycle();
 
         if (mPlayer != null) {
             mPlayer = null;
@@ -240,7 +264,10 @@ public class VrPlayerActivity extends Activity {
         } else if (stereoMode == C.STEREO_MODE_TOP_BOTTOM && aspect < 1.2f) {
             aspect *= 2;
         }
-        nativeSetFlat(mNativeHandle, stereoMode, aspect);
+        if (ASPECTS[mAspectIndex] > 0) {
+            aspect = ASPECTS[mAspectIndex]; // chosen on the control panel
+        }
+        nativeSetFlat(mNativeHandle, stereoMode, aspect, mCurved);
     }
 
     private void setProjection(Projection projection) {
@@ -392,6 +419,181 @@ public class VrPlayerActivity extends Activity {
         });
     }
 
+    // -----------------------------------------------------------------------------------------
+    // Control panel
+    // -----------------------------------------------------------------------------------------
+
+    /**
+     * Render thread: upload the newest panel picture into the GL texture. True if uploaded.
+     */
+    @SuppressWarnings("unused")
+    private boolean updatePanelTexture(int texture) {
+        return mPanel.upload(texture);
+    }
+
+    /**
+     * Render thread: panel element under the ray (u, v from the top left corner), -1 = none.
+     */
+    @SuppressWarnings("unused")
+    private int panelHitTest(float u, float v) {
+        return mPanel.hitTest(u, v);
+    }
+
+    @SuppressWarnings("unused")
+    private void onPanelHover(int id) {
+        runOnUiThread(() -> {
+            if (!mDestroyed && mPanel.hover != id) {
+                mPanel.hover = id;
+                mPanel.draw();
+            }
+        });
+    }
+
+    @SuppressWarnings("unused")
+    private void onPanelVisible(boolean visible) {
+        runOnUiThread(() -> {
+            if (mDestroyed) {
+                return;
+            }
+            mPanelVisible = visible;
+            mHandler.removeCallbacks(mPanelRefresh);
+            if (visible) {
+                refreshPanel();
+            } else {
+                mPanel.menuOpen = false;
+                mPanel.menuPage = VrControlPanel.PAGE_MAIN;
+                mPanel.hover = VrControlPanel.NONE;
+                updatePinned();
+            }
+        });
+    }
+
+    @SuppressWarnings("unused")
+    private void onPanelClick(int id, float u, float v) {
+        runOnUiThread(() -> {
+            if (mDestroyed || mPlayer == null) {
+                return;
+            }
+            switch (id) {
+                case VrControlPanel.EXIT:
+                    returnToPanel();
+                    finish();
+                    return;
+                case VrControlPanel.BACK:
+                    seekBy(-SEEK_STEP_MS);
+                    break;
+                case VrControlPanel.PLAY:
+                    mPlayer.setPlayWhenReady(!mPlayer.getPlayWhenReady());
+                    break;
+                case VrControlPanel.FORWARD:
+                    seekBy(SEEK_STEP_MS);
+                    break;
+                case VrControlPanel.SETTINGS:
+                    mPanel.menuOpen = !mPanel.menuOpen;
+                    mPanel.menuPage = VrControlPanel.PAGE_MAIN;
+                    break;
+                case VrControlPanel.MENU_QUALITY:
+                    QuestVr.QualityControl quality = VrSession.getQualityControl();
+                    if (quality != null) {
+                        java.util.List<String> list = quality.getQualities();
+                        mPanel.qualities = list != null ? list.toArray(new String[0]) : new String[0];
+                        mPanel.selectedQuality = quality.getSelectedQuality();
+                        mPanel.menuPage = VrControlPanel.PAGE_QUALITY;
+                    }
+                    break;
+                case VrControlPanel.QUALITY_BACK:
+                    mPanel.menuPage = VrControlPanel.PAGE_MAIN;
+                    break;
+                case VrControlPanel.PROGRESS:
+                    long duration = mPlayer.getDuration();
+                    if (duration != C.TIME_UNSET && duration > 0) {
+                        mPlayer.seekTo(Math.min(duration - 1000, (long) (duration * VrControlPanel.progressFraction(u))));
+                    }
+                    break;
+                case VrControlPanel.MENU_MODE:
+                    mMode = (mMode + 1) % MODE_NAMES.length;
+                    applyProjection();
+                    break;
+                case VrControlPanel.MENU_SPEED:
+                    float speed = mPlayer.getPlaybackParameters().speed;
+                    int next = 0;
+                    for (int i = 0; i < SPEEDS.length; i++) {
+                        if (Math.abs(SPEEDS[i] - speed) < 0.01f) {
+                            next = (i + 1) % SPEEDS.length;
+                            break;
+                        }
+                    }
+                    mPlayer.setPlaybackParameters(new PlaybackParameters(SPEEDS[next]));
+                    break;
+                case VrControlPanel.MENU_SCREEN:
+                    mCurved = !mCurved;
+                    getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean(PREF_CURVED, mCurved).apply();
+                    applyProjection();
+                    break;
+                case VrControlPanel.MENU_ASPECT:
+                    mAspectIndex = (mAspectIndex + 1) % ASPECTS.length;
+                    applyProjection();
+                    break;
+                case VrControlPanel.MENU_RECENTER:
+                    if (mNativeHandle != 0) {
+                        nativeRecenter(mNativeHandle);
+                    }
+                    break;
+                default:
+                    if (id >= VrControlPanel.QUALITY_ITEM) {
+                        QuestVr.QualityControl control = VrSession.getQualityControl();
+                        int index = id - VrControlPanel.QUALITY_ITEM;
+                        if (control != null) {
+                            Log.i(TAG, "Quality: " + (index < mPanel.qualities.length ? mPanel.qualities[index] : index));
+                            control.selectQuality(index);
+                        }
+                        mPanel.selectedQuality = index;
+                        mPanel.menuPage = VrControlPanel.PAGE_MAIN;
+                    }
+                    break;
+            }
+            refreshPanel();
+        });
+    }
+
+    /**
+     * Main thread: panel state from the player, redrawn while the panel is shown.
+     */
+    private void refreshPanel() {
+        mHandler.removeCallbacks(mPanelRefresh);
+        if (mDestroyed || mPlayer == null || !mPanelVisible) {
+            return;
+        }
+        VrControlPanel panel = mPanel;
+        long duration = mPlayer.getDuration();
+        panel.title = VrSession.getTitle();
+        panel.durationMs = duration != C.TIME_UNSET ? duration : 0;
+        panel.positionMs = mPlayer.getCurrentPosition();
+        panel.bufferedMs = mPlayer.getBufferedPosition();
+        panel.playing = mPlayer.getPlayWhenReady();
+        panel.modeValue = (panel.isRussian() ? MODE_NAMES_RU : MODE_NAMES)[mMode];
+        Format videoFormat = mPlayer.getVideoFormat();
+        panel.qualityValue = videoFormat != null && videoFormat.height > 0 ?
+                Math.min(videoFormat.width, videoFormat.height) + "p" + (videoFormat.frameRate > 40 ? Math.round(videoFormat.frameRate) : "") : "";
+        boolean ru = panel.isRussian();
+        panel.screenValue = mCurved ? (ru ? "Скруглённый" : "Curved") : (ru ? "Плоский" : "Flat");
+        panel.aspectValue = mAspectIndex == 0 ? (ru ? "Авто" : "Auto") : ASPECT_NAMES[mAspectIndex];
+        float speed = mPlayer.getPlaybackParameters().speed;
+        panel.speedValue = Math.abs(speed - 1f) < 0.01f ? (panel.isRussian() ? "Обычная" : "Normal") :
+                (speed == (int) speed ? String.valueOf((int) speed) : String.valueOf(speed)) + "x";
+        panel.draw();
+        updatePinned();
+        mHandler.postDelayed(mPanelRefresh, PANEL_REFRESH_MS);
+    }
+
+    private void updatePinned() {
+        boolean pinned = mPanelVisible && (mPanel.menuOpen || (mPlayer != null && !mPlayer.getPlayWhenReady()));
+        if (pinned != mPanelPinned && mNativeHandle != 0) {
+            mPanelPinned = pinned;
+            nativeSetPanelPinned(mNativeHandle, pinned);
+        }
+    }
+
     private void seekBy(long deltaMs) {
         long position = Math.max(0, mPlayer.getCurrentPosition() + deltaMs);
         long duration = mPlayer.getDuration();
@@ -445,5 +647,7 @@ public class VrPlayerActivity extends Activity {
     private static native void nativeSetMesh(long handle, int stereoMode,
                                              float[] leftVertices, float[] leftTexCoords, int leftDrawMode,
                                              float[] rightVertices, float[] rightTexCoords, int rightDrawMode);
-    private static native void nativeSetFlat(long handle, int stereoMode, float aspect);
+    private static native void nativeSetFlat(long handle, int stereoMode, float aspect, boolean curved);
+    private static native void nativeRecenter(long handle);
+    private static native void nativeSetPanelPinned(long handle, boolean pinned);
 }

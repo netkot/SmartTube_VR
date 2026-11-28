@@ -1266,6 +1266,53 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         }
     }
 
+    // Quality menu of the VR control panel: formats the headset's decoder can play, best first
+    private final List<FormatItem> mVrQualities = new java.util.ArrayList<>();
+    private final QuestVr.QualityControl mVrQualityControl = new QuestVr.QualityControl() {
+        @Override
+        public List<String> getQualities() {
+            mVrQualities.clear();
+            List<String> names = new java.util.ArrayList<>();
+            List<FormatItem> formats = getVideoFormats();
+            if (formats == null) {
+                return names;
+            }
+            List<FormatItem> supported = new java.util.ArrayList<>();
+            for (FormatItem item : formats) {
+                Format format = item.getTrack() != null ? item.getTrack().format : null;
+                if (format != null && format.width > 0 && format.height > 0 && isDecoderSupported(format)) {
+                    supported.add(item);
+                }
+            }
+            java.util.Collections.sort(supported, (a, b) -> compareQuality(b.getTrack().format, a.getTrack().format));
+            for (FormatItem item : supported) {
+                String name = item.getTitle() != null ? item.getTitle().toString() : describeFormat(item.getTrack().format);
+                if (!names.contains(name)) {
+                    names.add(name);
+                    mVrQualities.add(item);
+                }
+            }
+            return names;
+        }
+
+        @Override
+        public int getSelectedQuality() {
+            for (int i = 0; i < mVrQualities.size(); i++) {
+                if (mVrQualities.get(i).isSelected()) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        @Override
+        public void selectQuality(int index) {
+            if (index >= 0 && index < mVrQualities.size() && mPlayer != null) {
+                setFormat(mVrQualities.get(index));
+            }
+        }
+    };
+
     private static int compareQuality(Format f1, Format f2) {
         int result = Long.compare((long) f1.width * f1.height, (long) f2.width * f2.height);
         if (result == 0) {
@@ -1322,6 +1369,8 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         // 180/360 videos make no sense on the flat screen: close the video when the user leaves VR
         boolean closeOnExit = isSphericalVideo();
 
+        QuestVr.setVideoTitle(getVideo() != null ? getVideo().getTitle() : null);
+        QuestVr.setQualityControl(mVrQualityControl);
         QuestVr.start(getContext(), mPlayer, () -> {
             mIsVrActive = false;
             setExternalSurfaceActive(false);
