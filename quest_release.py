@@ -9,6 +9,9 @@ Usage (from the SmartTube folder):
     python -I quest_release.py -c "..." --publish                       build and upload to GitHub
     python -I quest_release.py --publish-only                           upload the last build again
 
+Publishing also commits the version bump and the manifest ("Release <version>"), pushes HEAD to main
+and moves the "latest" tag there, so the release source archives match the published build.
+
 Needs: keystore.properties in this folder (release key), JDK 17 in ../jdk17, gh logged in.
 The release history lives in quest/smarttube_quest.json (committed with the code).
 """
@@ -23,6 +26,7 @@ import sys
 ROOT = os.path.dirname(os.path.abspath(__file__))
 REPO = "netkot/SmartTube_VR"
 TAG = "latest"
+BRANCH = "main"  # GitHub branch with the code (local branch: quest)
 ABI = "arm64-v8a"
 APK_ASSET = "SmartTubeVR_%s.apk" % ABI
 MANIFEST_ASSET = "smarttube_quest.json"
@@ -101,6 +105,28 @@ def publish(apk, manifest_path):
         run(["gh", "release", "create", TAG, "-R", REPO, "--title", "SmartTube VR (latest)",
              "--notes", "Latest SmartTube VR build. The app updates itself from this release."])
     run(["gh", "release", "upload", TAG, asset, manifest_path, "-R", REPO, "--clobber"])
+    move_tag()
+
+
+def git(*args, capture=False):
+    if capture:
+        return subprocess.run(["git"] + list(args), cwd=ROOT, check=True, capture_output=True, text=True).stdout.strip()
+    run(["git"] + list(args), cwd=ROOT)
+
+
+def move_tag():
+    """Commit the release files, push the branch and move the release tag to it (the release source archives follow the tag)."""
+    release_files = [os.path.relpath(GRADLE, ROOT), os.path.relpath(MANIFEST, ROOT)]
+    if git("status", "--porcelain", "--", *release_files, capture=True):
+        _, name = get_version(read_gradle())
+        git("add", "--", *release_files)
+        git("commit", "-m", "Release %s" % name, "--", *release_files)
+    other = git("status", "--porcelain", "--untracked-files=no", capture=True)
+    if other:
+        print("NOTE: uncommitted changes are not in the release tag:\n" + other)
+    git("push", "origin", "HEAD:" + BRANCH)
+    git("tag", "-f", TAG, "HEAD")
+    git("push", "-f", "origin", "refs/tags/" + TAG)
 
 
 def main():
