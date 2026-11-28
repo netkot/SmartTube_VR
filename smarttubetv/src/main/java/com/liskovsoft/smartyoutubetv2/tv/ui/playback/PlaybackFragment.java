@@ -72,6 +72,8 @@ import com.liskovsoft.smartyoutubetv2.common.prefs.PlayerTweaksData;
 import com.liskovsoft.smartyoutubetv2.common.utils.Utils;
 import com.liskovsoft.smartyoutubetv2.tv.R;
 import com.liskovsoft.questvr.QuestVr;
+import com.liskovsoft.sharedutils.helpers.MessageHelpers;
+import com.liskovsoft.questvr.StereoDetector;
 import com.liskovsoft.smartyoutubetv2.tv.adapter.VideoGroupObjectAdapter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.CustomListRowPresenter;
 import com.liskovsoft.smartyoutubetv2.tv.presenter.ShortsCardPresenter;
@@ -501,7 +503,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         OnActionClickedListener playerActionListener = new PlayerActionListener();
         mPlayerGlue = new VideoPlayerGlue(getContext(), playerAdapter, playerActionListener); // NOTE: possible context memory leak
         mPlayerGlue.setHost(new SurfacePlaybackFragmentGlueHost(this));
-        mPlayerGlue.setOnVrClickedListener(this::startVr);
+        mPlayerGlue.setOnVrClickedListener(this::onVrClicked);
         mPlayerGlue.setSeekEnabled(true);
         // Static sabr timeline doesn't know the live stream state. Ask the controller when needed (like dash does)
         mPlayerGlue.setLiveStateProvider(mExoPlayerController);
@@ -1099,6 +1101,13 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             }
         }
 
+        // Flat 3D (SBS / OU): no metadata, only the title tells it
+        if (mVrProjectionType == null) {
+            String title = formatInfo != null && formatInfo.getTitle() != null ? formatInfo.getTitle()
+                    : getVideo() != null ? getVideo().getTitle() : null;
+            mVrProjectionType = QuestVr.flatStereoFromTitle(title);
+        }
+
         android.util.Log.i("QuestVR", "Video " + mVrProjectionVideoId + " projection: " + mVrProjectionType +
                 (formatInfo != null ? ", formats: " + debug : ", no format info (live/url)"));
         QuestVr.setProjectionHint(mVrProjectionType);
@@ -1133,6 +1142,84 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
             selectMaxVideoQuality();
             startVr();
         }
+    }
+
+    // VR button on a video without any hint (no spherical metadata, nothing in the title): before going to VR,
+    // compare the halves of several frames to find a flat stereo pair (SBS, OU / vertical). Only on the button,
+    // regular playback is never analyzed.
+    private static final int STEREO_SAMPLES = 8;
+    private static final long STEREO_SAMPLE_INTERVAL_MS = 300;
+    private String mStereoCheckVideoId;
+    private int mStereoSamples;
+    private int mStereoVotesLr;
+    private int mStereoVotesTb;
+    private int mStereoVotesMono;
+    private final Runnable mStereoSample = this::takeStereoSample;
+
+    private void onVrClicked() {
+        String videoId = getVideo() != null ? getVideo().videoId : null;
+        if (mIsVrActive || mPlayer == null) {
+            return;
+        }
+        if (videoId == null || isSphericalVideo() || getSurfaceView() == null) {
+            startVr(); // spherical / 3D by the title: known already
+            return;
+        }
+        if (videoId.equals(mStereoCheckVideoId)) {
+            return; // analysis is running
+        }
+        mStereoCheckVideoId = videoId;
+        mStereoSamples = mStereoVotesLr = mStereoVotesTb = mStereoVotesMono = 0;
+        MessageHelpers.showMessage(getContext(), R.string.vr_detecting_format);
+        takeStereoSample();
+    }
+
+    private void takeStereoSample() {
+        String videoId = mStereoCheckVideoId;
+        if (videoId == null || getVideo() == null || !videoId.equals(getVideo().videoId) || mPlayer == null || !isResumed()) {
+            mStereoCheckVideoId = null;
+            return;
+        }
+        StereoDetector.detect(getSurfaceView(), layout -> {
+            if (!videoId.equals(mStereoCheckVideoId)) {
+                return;
+            }
+            mStereoSamples++;
+            if (layout == StereoDetector.LEFT_RIGHT) {
+                mStereoVotesLr++;
+            } else if (layout == StereoDetector.TOP_BOTTOM) {
+                mStereoVotesTb++;
+            } else if (layout == StereoDetector.MONO) {
+                mStereoVotesMono++;
+            }
+            // Paused: every sample is the same frame, one is enough
+            boolean playing = mPlayer != null && mPlayer.isPlaying();
+            if (playing && mStereoSamples < STEREO_SAMPLES) {
+                Utils.postDelayed(mStereoSample, STEREO_SAMPLE_INTERVAL_MS);
+                return;
+            }
+            finishStereoCheck(videoId);
+        });
+    }
+
+    private void finishStereoCheck(String videoId) {
+        mStereoCheckVideoId = null;
+        int votes = mStereoVotesLr + mStereoVotesTb + mStereoVotesMono;
+        String projection = null;
+        // Most of the informative frames agree (scene cuts and dark frames may disagree)
+        if (votes > 0 && mStereoVotesLr * 3 >= votes * 2) {
+            projection = QuestVr.FLAT_LEFT_RIGHT;
+        } else if (votes > 0 && mStereoVotesTb * 3 >= votes * 2) {
+            projection = QuestVr.FLAT_TOP_BOTTOM;
+        }
+        android.util.Log.i("QuestVR", "Stereo detection: " + videoId + " -> " + projection + " (samples " + mStereoSamples +
+                ", lr " + mStereoVotesLr + ", tb " + mStereoVotesTb + ", mono " + mStereoVotesMono + ")");
+        if (projection != null && videoId.equals(mVrProjectionVideoId)) {
+            mVrProjectionType = projection;
+        }
+        // The hint is for the current video only: a regular video goes to the flat screen in 2D
+        QuestVr.setProjectionHint(videoId.equals(mVrProjectionVideoId) ? mVrProjectionType : projection);
+        startVr();
     }
 
     private boolean isSphericalVideo() {

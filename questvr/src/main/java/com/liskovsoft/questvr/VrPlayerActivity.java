@@ -200,8 +200,13 @@ public class VrPlayerActivity extends Activity {
                     // No spherical metadata in the stream: use the projection type reported by YouTube
                     projection = projectionFromHint(VrSession.getProjectionHint());
                 }
+                String hint = VrSession.getProjectionHint();
                 if (projection != null) {
                     setProjection(projection);
+                } else if (formatStereo == C.STEREO_MODE_MONO && QuestVr.FLAT_LEFT_RIGHT.equals(hint)) {
+                    setFlat(C.STEREO_MODE_LEFT_RIGHT); // flat 3D video, layout from the title
+                } else if (formatStereo == C.STEREO_MODE_MONO && QuestVr.FLAT_TOP_BOTTOM.equals(hint)) {
+                    setFlat(C.STEREO_MODE_TOP_BOTTOM);
                 } else {
                     setFlat(formatStereo);
                 }
@@ -227,7 +232,15 @@ public class VrPlayerActivity extends Activity {
     }
 
     private void setFlat(int stereoMode) {
-        nativeSetFlat(mNativeHandle, stereoMode, mVideoAspect);
+        // Aspect of one eye's picture. Half SBS / half OU: both eyes are squeezed into a normal frame, the frame aspect is right.
+        // Full SBS (e.g. 3840x1080) / full OU (1920x2160): each eye is a whole frame, halve / double the aspect.
+        float aspect = mVideoAspect;
+        if (stereoMode == C.STEREO_MODE_LEFT_RIGHT && aspect > 2.6f) {
+            aspect /= 2;
+        } else if (stereoMode == C.STEREO_MODE_TOP_BOTTOM && aspect < 1.2f) {
+            aspect *= 2;
+        }
+        nativeSetFlat(mNativeHandle, stereoMode, aspect);
     }
 
     private void setProjection(Projection projection) {

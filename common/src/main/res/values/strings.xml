@@ -764,6 +764,7 @@
         <item quantity="other">%s seconds</item>
     </plurals>
     <string name="spherical_quality">180°/360° video quality</string>
+    <string name="vr_detecting_format">Detecting the video format…</string>
     <string name="spherical_quality_max">Maximum supported</string>
     <string name="spherical_quality_default">Same as regular videos</string>
 </resources>
