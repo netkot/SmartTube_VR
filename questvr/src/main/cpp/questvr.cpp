@@ -16,6 +16,7 @@
 #include <openxr/openxr.h>
 #include <openxr/openxr_platform.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -328,7 +329,7 @@ MeshData buildScreen(float aspect) {
         h = SCREEN_MAX_HEIGHT;
         w = h * aspect;
     }
-    const float x = w / 2, y = h / 2, z = -SCREEN_DISTANCE;
+    const float x = w / 2, y = h / 2, z = 0; // placed in the room by App::screenModel
     MeshData mesh;
     // Triangle strip: top-left, bottom-left, top-right, bottom-right. v = 0 is the bottom of the frame (ExoPlayer meshes).
     mesh.vertices = {-x, y, z, -x, -y, z, x, y, z, x, -y, z};
@@ -393,6 +394,25 @@ struct App {
     XrAction modeAction = XR_NULL_HANDLE;
     XrAction seekAction = XR_NULL_HANDLE;
     bool seekArmed = true;
+
+    // Moving the flat screen: drag with the trigger or the grip, thumbstick up/down while dragging = farther/closer.
+    // A short trigger press without moving is a click.
+    XrAction triggerAction = XR_NULL_HANDLE;   // float, per hand
+    XrAction gripAction = XR_NULL_HANDLE;      // float, per hand
+    XrAction aimAction = XR_NULL_HANDLE;       // pose, per hand
+    XrAction distanceAction = XR_NULL_HANDLE;  // thumbstick y, per hand
+    XrPath handPaths[2] = {XR_NULL_PATH, XR_NULL_PATH};
+    XrSpace aimSpaces[2] = {XR_NULL_HANDLE, XR_NULL_HANDLE};
+    bool grabArmed[2] = {true, true}; // re-armed when both trigger and grip of the hand are released
+    int grabHand = -1;                // hand holding the screen, -1 = none
+    bool grabByTrigger = false;
+    bool grabMoved = false;           // the trigger press turned into a drag (no click on release)
+    XrVector3f grabOffset{};          // screen center in the controller's aim space at grab start
+    XrPosef grabStartAim{};
+    std::chrono::steady_clock::time_point lastInputTime = std::chrono::steady_clock::now();
+    XrVector3f screenPos{0, 0, -SCREEN_DISTANCE};
+    XrVector3f headPos{0, 0, 0};      // last known head position (between the eyes)
+    Mat4 screenModel{};
 
     // EGL / GL
     EGLDisplay display = EGL_NO_DISPLAY;
@@ -595,7 +615,10 @@ void renderEye(App &app, GLuint colorTexture, int width, int height, const XrVie
     // Until the first frame: just black (plus the spinner below)
     if (showVideo) {
         // Flat screen is fixed in the room; spherical video stays centered on the eyes.
-        const Mat4 mvp = multiply(proj, viewFromPose(view.pose, app.flat));
+        Mat4 mvp = multiply(proj, viewFromPose(view.pose, app.flat));
+        if (app.flat) {
+            mvp = multiply(mvp, app.screenModel);
+        }
         glUseProgram(app.videoProgram);
         glUniformMatrix4fv(app.videoMvpLoc, 1, GL_FALSE, mvp.m);
         glUniformMatrix3fv(app.videoTexMatrixLoc, 1, GL_FALSE, texMatrixFor(app.stereoMode, rightEye));
@@ -684,6 +707,17 @@ bool createAction(App &app, const char *name, const char *localizedName, XrActio
     return true;
 }
 
+bool createHandAction(App &app, const char *name, const char *localizedName, XrActionType type, XrAction *action) {
+    XrActionCreateInfo info{XR_TYPE_ACTION_CREATE_INFO};
+    info.actionType = type;
+    info.countSubactionPaths = 2;
+    info.subactionPaths = app.handPaths;
+    strncpy(info.actionName, name, XR_MAX_ACTION_NAME_SIZE - 1);
+    strncpy(info.localizedActionName, localizedName, XR_MAX_LOCALIZED_ACTION_NAME_SIZE - 1);
+    XR_CHECK(xrCreateAction(app.actionSet, &info, action));
+    return true;
+}
+
 bool createActions(App &app) {
     XrActionSetCreateInfo setInfo{XR_TYPE_ACTION_SET_CREATE_INFO};
     strcpy(setInfo.actionSetName, "player");
@@ -697,6 +731,15 @@ bool createActions(App &app) {
         return false;
     }
 
+    XR_CHECK(xrStringToPath(app.instance, "/user/hand/left", &app.handPaths[0]));
+    XR_CHECK(xrStringToPath(app.instance, "/user/hand/right", &app.handPaths[1]));
+    if (!createHandAction(app, "trigger", "Trigger", XR_ACTION_TYPE_FLOAT_INPUT, &app.triggerAction) ||
+        !createHandAction(app, "grip", "Grip", XR_ACTION_TYPE_FLOAT_INPUT, &app.gripAction) ||
+        !createHandAction(app, "aim", "Aim", XR_ACTION_TYPE_POSE_INPUT, &app.aimAction) ||
+        !createHandAction(app, "distance", "Screen distance", XR_ACTION_TYPE_FLOAT_INPUT, &app.distanceAction)) {
+        return false;
+    }
+
     struct Binding {
         XrAction action;
         const char *path;
@@ -704,8 +747,14 @@ bool createActions(App &app) {
     const Binding bindings[] = {
             {app.exitAction, "/user/hand/right/input/b/click"},
             {app.exitAction, "/user/hand/left/input/y/click"},
-            {app.playPauseAction, "/user/hand/right/input/trigger/value"},
-            {app.playPauseAction, "/user/hand/left/input/trigger/value"},
+            {app.triggerAction, "/user/hand/right/input/trigger/value"},
+            {app.triggerAction, "/user/hand/left/input/trigger/value"},
+            {app.gripAction, "/user/hand/right/input/squeeze/value"},
+            {app.gripAction, "/user/hand/left/input/squeeze/value"},
+            {app.aimAction, "/user/hand/right/input/aim/pose"},
+            {app.aimAction, "/user/hand/left/input/aim/pose"},
+            {app.distanceAction, "/user/hand/right/input/thumbstick/y"},
+            {app.distanceAction, "/user/hand/left/input/thumbstick/y"},
             {app.modeAction, "/user/hand/right/input/a/click"},
             {app.modeAction, "/user/hand/left/input/x/click"},
             {app.seekAction, "/user/hand/right/input/thumbstick/x"},
@@ -729,6 +778,40 @@ bool createActions(App &app) {
     return true;
 }
 
+XrVector3f rotate(const XrQuaternionf &q, const XrVector3f &v) {
+    // v' = v + w*t + u x t, t = 2 (u x v)
+    const XrVector3f u{q.x, q.y, q.z};
+    const XrVector3f t{2 * (u.y * v.z - u.z * v.y), 2 * (u.z * v.x - u.x * v.z), 2 * (u.x * v.y - u.y * v.x)};
+    return {v.x + q.w * t.x + (u.y * t.z - u.z * t.y),
+            v.y + q.w * t.y + (u.z * t.x - u.x * t.z),
+            v.z + q.w * t.z + (u.x * t.y - u.y * t.x)};
+}
+
+XrQuaternionf conjugate(const XrQuaternionf &q) {
+    return {-q.x, -q.y, -q.z, q.w};
+}
+
+float length(const XrVector3f &v) {
+    return sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+}
+
+// Screen at app.screenPos facing the viewer, kept upright (no roll)
+void updateScreenModel(App &app) {
+    XrVector3f z{app.headPos.x - app.screenPos.x, app.headPos.y - app.screenPos.y, app.headPos.z - app.screenPos.z};
+    const float dist = length(z);
+    z = dist > 0.01f ? XrVector3f{z.x / dist, z.y / dist, z.z / dist} : XrVector3f{0, 0, 1};
+    XrVector3f x{z.z, 0, -z.x}; // up x z
+    const float xl = length(x);
+    x = xl > 0.001f ? XrVector3f{x.x / xl, 0, x.z / xl} : XrVector3f{1, 0, 0};
+    const XrVector3f y{z.y * x.z - z.z * x.y, z.z * x.x - z.x * x.z, z.x * x.y - z.y * x.x};
+    Mat4 &m = app.screenModel;
+    m = Mat4{};
+    m.m[0] = x.x; m.m[1] = x.y; m.m[2] = x.z;
+    m.m[4] = y.x; m.m[5] = y.y; m.m[6] = y.z;
+    m.m[8] = z.x; m.m[9] = z.y; m.m[10] = z.z;
+    m.m[12] = app.screenPos.x; m.m[13] = app.screenPos.y; m.m[14] = app.screenPos.z; m.m[15] = 1;
+}
+
 bool createSession(App &app) {
     XrGraphicsBindingOpenGLESAndroidKHR binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR};
     binding.display = app.display;
@@ -749,6 +832,15 @@ bool createSession(App &app) {
     attachInfo.countActionSets = 1;
     attachInfo.actionSets = &app.actionSet;
     XR_CHECK(xrAttachSessionActionSets(app.session, &attachInfo));
+
+    for (int hand = 0; hand < 2; hand++) {
+        XrActionSpaceCreateInfo aimInfo{XR_TYPE_ACTION_SPACE_CREATE_INFO};
+        aimInfo.action = app.aimAction;
+        aimInfo.subactionPath = app.handPaths[hand];
+        aimInfo.poseInActionSpace.orientation.w = 1.0f;
+        XR_CHECK(xrCreateActionSpace(app.session, &aimInfo, &app.aimSpaces[hand]));
+    }
+    updateScreenModel(app);
     return true;
 }
 
@@ -809,6 +901,10 @@ void destroyXr(App &app) {
         if (sc.handle != XR_NULL_HANDLE) xrDestroySwapchain(sc.handle);
     }
     app.swapchains.clear();
+    for (XrSpace &space : app.aimSpaces) {
+        if (space != XR_NULL_HANDLE) xrDestroySpace(space);
+        space = XR_NULL_HANDLE;
+    }
     if (app.appSpace != XR_NULL_HANDLE) xrDestroySpace(app.appSpace);
     if (app.session != XR_NULL_HANDLE) xrDestroySession(app.session);
     if (app.actionSet != XR_NULL_HANDLE) xrDestroyActionSet(app.actionSet);
@@ -881,7 +977,125 @@ bool pressed(App &app, XrAction action) {
            state.isActive && state.changedSinceLastSync && state.currentState;
 }
 
-void handleInput(App &app) {
+float handFloat(App &app, XrAction action, int hand) {
+    XrActionStateGetInfo getInfo{XR_TYPE_ACTION_STATE_GET_INFO};
+    getInfo.action = action;
+    getInfo.subactionPath = app.handPaths[hand];
+    XrActionStateFloat state{XR_TYPE_ACTION_STATE_FLOAT};
+    if (XR_SUCCEEDED(xrGetActionStateFloat(app.session, &getInfo, &state)) && state.isActive) {
+        return state.currentState;
+    }
+    return 0;
+}
+
+bool locateAim(App &app, int hand, XrTime time, XrPosef *pose) {
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    if (XR_FAILED(xrLocateSpace(app.aimSpaces[hand], app.appSpace, time, &location))) {
+        return false;
+    }
+    const XrSpaceLocationFlags needed = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if ((location.locationFlags & needed) != needed) {
+        return false;
+    }
+    *pose = location.pose;
+    return true;
+}
+
+constexpr float GRAB_PRESS = 0.6f;
+constexpr float GRAB_RELEASE = 0.35f;
+constexpr float GRAB_DRAG_ANGLE = 0.035f;   // ~2 degrees of controller rotation turn a trigger press into a drag
+constexpr float GRAB_DRAG_MOVE = 0.02f;     // ...or 2 cm of movement
+constexpr float SCREEN_MIN_DISTANCE = 0.6f;
+constexpr float SCREEN_MAX_DISTANCE = 15.0f;
+constexpr float DISTANCE_SPEED = 1.2f;      // share of the distance per second at full stick
+
+void onScreenClick(App &app) {
+    sendInput(app, INPUT_PLAY_PAUSE); // TODO: the control panel
+}
+
+void handleScreenGrab(App &app, XrTime displayTime) {
+    const auto now = std::chrono::steady_clock::now();
+    const float dt = std::min(0.1f, std::chrono::duration<float>(now - app.lastInputTime).count());
+    app.lastInputTime = now;
+
+    // Continue / release the current grab
+    if (app.grabHand >= 0) {
+        const int hand = app.grabHand;
+        const float value = handFloat(app, app.grabByTrigger ? app.triggerAction : app.gripAction, hand);
+        if (value < GRAB_RELEASE) {
+            if (app.grabByTrigger && !app.grabMoved) {
+                onScreenClick(app);
+            }
+            app.grabHand = -1;
+            return;
+        }
+        XrPosef aim;
+        if (!locateAim(app, hand, displayTime, &aim)) {
+            return;
+        }
+        const float stick = handFloat(app, app.distanceAction, hand);
+        if (!app.grabMoved) {
+            const XrQuaternionf &a = aim.orientation, &b = app.grabStartAim.orientation;
+            const float dot = fabsf(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+            const float angle = 2 * acosf(std::min(1.0f, dot));
+            const XrVector3f moved{aim.position.x - app.grabStartAim.position.x, aim.position.y - app.grabStartAim.position.y,
+                                   aim.position.z - app.grabStartAim.position.z};
+            if (!app.grabByTrigger || angle > GRAB_DRAG_ANGLE || length(moved) > GRAB_DRAG_MOVE || fabsf(stick) > 0.5f) {
+                app.grabMoved = true;
+            } else {
+                return;
+            }
+        }
+        // Thumbstick up = farther, down = closer (along the controller's ray)
+        if (fabsf(stick) > 0.15f) {
+            const float dist = length(app.grabOffset);
+            const float newDist = std::max(SCREEN_MIN_DISTANCE,
+                                           std::min(SCREEN_MAX_DISTANCE, dist * (1 + stick * DISTANCE_SPEED * dt)));
+            if (dist > 0.001f) {
+                const float k = newDist / dist;
+                app.grabOffset = {app.grabOffset.x * k, app.grabOffset.y * k, app.grabOffset.z * k};
+            }
+        }
+        const XrVector3f offset = rotate(aim.orientation, app.grabOffset);
+        app.screenPos = {aim.position.x + offset.x, aim.position.y + offset.y, aim.position.z + offset.z};
+        updateScreenModel(app);
+        return;
+    }
+
+    // Start a grab: trigger or grip on either hand
+    for (int hand = 0; hand < 2; hand++) {
+        const float t = handFloat(app, app.triggerAction, hand);
+        const float g = handFloat(app, app.gripAction, hand);
+        if (t < GRAB_RELEASE && g < GRAB_RELEASE) {
+            app.grabArmed[hand] = true;
+        }
+        const bool trigger = t > GRAB_PRESS;
+        const bool grip = g > GRAB_PRESS;
+        if (!app.grabArmed[hand] || (!trigger && !grip)) {
+            continue;
+        }
+        app.grabArmed[hand] = false;
+        XrPosef aim;
+        if (!app.flat || !locateAim(app, hand, displayTime, &aim)) {
+            // Sphere: nothing to move, the trigger is a click
+            if (trigger) {
+                onScreenClick(app);
+            }
+            return;
+        }
+        app.grabHand = hand;
+        app.grabByTrigger = trigger && !grip;
+        app.grabMoved = false;
+        app.grabStartAim = aim;
+        // Screen center in the controller's space: the screen keeps its place on the ray while dragging
+        const XrVector3f rel{app.screenPos.x - aim.position.x, app.screenPos.y - aim.position.y,
+                             app.screenPos.z - aim.position.z};
+        app.grabOffset = rotate(conjugate(aim.orientation), rel);
+        return;
+    }
+}
+
+void handleInput(App &app, XrTime displayTime) {
     if (app.sessionState != XR_SESSION_STATE_FOCUSED) {
         return;
     }
@@ -899,11 +1113,13 @@ void handleInput(App &app) {
         requestExit(app);
         return;
     }
-    if (pressed(app, app.playPauseAction)) {
-        sendInput(app, INPUT_PLAY_PAUSE);
-    }
     if (pressed(app, app.modeAction)) {
         sendInput(app, INPUT_NEXT_MODE);
+    }
+
+    handleScreenGrab(app, displayTime);
+    if (app.grabHand >= 0) {
+        return; // the thumbstick is the distance while dragging, no seeking
     }
 
     // Thumbstick: one seek step per flick (re-armed when the stick returns to the center)
@@ -944,7 +1160,7 @@ void renderFrame(App &app) {
         return;
     }
 
-    handleInput(app);
+    handleInput(app, frameState.predictedDisplayTime);
     applyPendingScene(app);
     latchVideoFrame(app);
 
@@ -977,6 +1193,7 @@ void renderFrame(App &app) {
             XrVector3f pos{head.x - rot.m[8] * SPINNER_DISTANCE, head.y - rot.m[9] * SPINNER_DISTANCE,
                            head.z - rot.m[10] * SPINNER_DISTANCE};
             app.spinnerModel = modelFromPose(q, pos);
+            app.headPos = head;
 
             projectionViews.resize(viewCount, {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW});
             for (uint32_t i = 0; i < viewCount; i++) {
