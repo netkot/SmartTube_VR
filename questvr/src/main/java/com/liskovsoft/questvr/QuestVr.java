@@ -26,14 +26,23 @@ public final class QuestVr {
     /**
      * True on VR headsets (Meta Quest) where the immersive player can run.
      */
+    /**
+     * Pico headsets (Pico OS): standard OpenXR runtime, no Meta/Android VR system features.
+     */
+    public static boolean isPico() {
+        return "pico".equalsIgnoreCase(android.os.Build.MANUFACTURER) || "pico".equalsIgnoreCase(android.os.Build.BRAND);
+    }
+
     public static boolean isSupported(Context context) {
         if (sIsSupported == null) {
             PackageManager pm = context.getPackageManager();
-            // Quest doesn't declare android.hardware.vr.headtracking, use Meta's own features
+            // Quest doesn't declare android.hardware.vr.headtracking, use Meta's own features.
+            // Pico (Pico 4 / Neo 3) declares neither: detect it by the manufacturer.
             sIsSupported = VERSION.SDK_INT >= 29 && (
                     pm.hasSystemFeature("oculus.hardware.standalone_vr") ||
                     pm.hasSystemFeature("horizonos.software.horizon_os") ||
-                    pm.hasSystemFeature("android.hardware.vr.headtracking"));
+                    pm.hasSystemFeature("android.hardware.vr.headtracking") ||
+                    isPico());
         }
 
         return sIsSupported;

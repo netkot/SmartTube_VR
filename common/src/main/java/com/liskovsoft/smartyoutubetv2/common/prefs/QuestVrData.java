@@ -40,7 +40,7 @@ public class QuestVrData {
     }
 
     /**
-     * True on Meta Quest (same check as the VR module).
+     * True on VR headsets: Meta Quest, Pico (same check as the VR module).
      */
     public boolean isQuestDevice() {
         if (mIsQuest == null) {
@@ -48,7 +48,9 @@ public class QuestVrData {
             mIsQuest = VERSION.SDK_INT >= 29 && (
                     pm.hasSystemFeature("oculus.hardware.standalone_vr") ||
                     pm.hasSystemFeature("horizonos.software.horizon_os") ||
-                    pm.hasSystemFeature("android.hardware.vr.headtracking"));
+                    pm.hasSystemFeature("android.hardware.vr.headtracking") ||
+                    "pico".equalsIgnoreCase(android.os.Build.MANUFACTURER) ||
+                    "pico".equalsIgnoreCase(android.os.Build.BRAND));
         }
 
         return mIsQuest;
