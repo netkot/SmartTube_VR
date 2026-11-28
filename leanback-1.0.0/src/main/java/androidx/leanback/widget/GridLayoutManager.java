@@ -567,6 +567,13 @@ final class GridLayoutManager extends RecyclerView.LayoutManager {
     int mFocusPosition = NO_POSITION;
 
     /**
+     * MOD: the user scrolled the grid in touch mode (VR pointer drag, thumbstick / mouse wheel) away from the focused item.
+     * Don't bring the focused item back on the next layout (images and rows keep loading, every layout used to
+     * jump back to the focused item). Cleared when the focus / selection changes or the user goes back to D-pad.
+     */
+    private boolean mScrolledAwayInTouchMode;
+
+    /**
      * A view can have multiple alignment position,  this is the index of which
      * alignment is used,  by default is 0.
      */
@@ -2253,8 +2260,12 @@ final class GridLayoutManager extends RecyclerView.LayoutManager {
             updatePositionToRowMapInPostLayout();
         }
         // check if we need align to mFocusPosition, this is usually true unless in smoothScrolling
+        if (mScrolledAwayInTouchMode && !mBaseGridView.isInTouchMode()) {
+            mScrolledAwayInTouchMode = false;
+        }
         final boolean scrollToFocus = !isSmoothScrolling()
-                && mFocusScrollStrategy == BaseGridView.FOCUS_SCROLL_ALIGNED;
+                && mFocusScrollStrategy == BaseGridView.FOCUS_SCROLL_ALIGNED
+                && !mScrolledAwayInTouchMode;
         if (mFocusPosition != NO_POSITION && mFocusPositionOffset != Integer.MIN_VALUE) {
             mFocusPosition = mFocusPosition + mFocusPositionOffset;
             mSubFocusPosition = 0;
@@ -2522,6 +2533,9 @@ final class GridLayoutManager extends RecyclerView.LayoutManager {
             if (TRACE) TraceCompat.endSection();
             return 0;
         }
+        if ((mFlag & PF_STAGE_MASK) == PF_STAGE_SCROLL && !isSmoothScrolling() && mBaseGridView.isInTouchMode()) {
+            mScrolledAwayInTouchMode = true;
+        }
         offsetChildrenPrimary(-da);
         if ((mFlag & PF_STAGE_MASK) == PF_STAGE_LAYOUT) {
             updateScrollLimits();
@@ -2744,6 +2758,7 @@ final class GridLayoutManager extends RecyclerView.LayoutManager {
             boolean smooth, int primaryScrollExtra) {
         if (TRACE) TraceCompat.beginSection("scrollToSelection");
         mPrimaryScrollExtra = primaryScrollExtra;
+        mScrolledAwayInTouchMode = false; // selection set by the app: align to it again
 
         View view = findViewByPosition(position);
         // scrollToView() is based on Adapter position. Only call scrollToView() when item
@@ -3032,6 +3047,9 @@ final class GridLayoutManager extends RecyclerView.LayoutManager {
         }
         int newFocusPosition = getAdapterPositionByView(view);
         int newSubFocusPosition = getSubPositionByView(view, childView);
+        if ((mFlag & PF_STAGE_MASK) != PF_STAGE_LAYOUT) {
+            mScrolledAwayInTouchMode = false; // focus / selection moved on purpose: align to it again
+        }
         if (newFocusPosition != mFocusPosition || newSubFocusPosition != mSubFocusPosition) {
             mFocusPosition = newFocusPosition;
             mSubFocusPosition = newSubFocusPosition;
