@@ -60,5 +60,18 @@
     "changelog_ru": [
       "Исправлены рывки к верху при прокрутке списка джойстиком"
     ]
+  },
+  "32.85-q6": {
+    "versionCode": 2481,
+    "changelog": [
+      "3D stereo pairs (SBS, over-under) open in VR on the flat screen: by the title, or by the picture on the VR button",
+      "VR: move the screen with the trigger or grip, thumbstick up/down - closer/farther",
+      "VR: control panel like in YouTube VR (short trigger click): play/pause, seek, progress bar, quality, speed, projection, curved screen, aspect ratio"
+    ],
+    "changelog_ru": [
+      "3D stereo pairs (SBS, over-under) open in VR on the flat screen: by the title, or by the picture on the VR button",
+      "VR: move the screen with the trigger or grip, thumbstick up/down - closer/farther",
+      "VR: control panel like in YouTube VR (short trigger click): play/pause, seek, progress bar, quality, speed, projection, curved screen, aspect ratio"
+    ]
   }
 }

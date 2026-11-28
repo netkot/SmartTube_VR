@@ -58,8 +58,8 @@ android {
         minSdkVersion project.properties.minSdkVersion
         targetSdkVersion project.properties.targetSdkVersion
         // Quest fork: own version line (see quest_release.py), the updater compares versionCode only
-        versionCode 2480
-        versionName "32.85-q5"
+        versionCode 2481
+        versionName "32.85-q6"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
 
