@@ -73,5 +73,14 @@
       "VR: move the screen with the trigger or grip, thumbstick up/down - closer/farther",
       "VR: control panel like in YouTube VR (short trigger click): play/pause, seek, progress bar, quality, speed, projection, curved screen, aspect ratio"
     ]
+  },
+  "32.85-q7": {
+    "versionCode": 2482,
+    "changelog": [
+      "VR: much sharper flat screen (the video is shown as a system compositor layer, like 2D windows)"
+    ],
+    "changelog_ru": [
+      "VR: much sharper flat screen (the video is shown as a system compositor layer, like 2D windows)"
+    ]
   }
 }
