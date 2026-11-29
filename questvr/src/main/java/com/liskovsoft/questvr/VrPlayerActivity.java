@@ -93,6 +93,7 @@ public class VrPlayerActivity extends Activity {
         Log.d(TAG, "onCreate");
 
         mPlayer = VrSession.getPlayer();
+        VrSession.setActivity(this);
 
         if (mPlayer == null) {
             Log.w(TAG, "No player. Closing VR.");
@@ -156,6 +157,9 @@ public class VrPlayerActivity extends Activity {
     protected void onDestroy() {
         Log.d(TAG, "onDestroy");
         mDestroyed = true;
+        if (VrSession.getActivity() == this) {
+            VrSession.setActivity(null);
+        }
         mHandler.removeCallbacksAndMessages(null);
 
         if (mPlayer != null) {
@@ -622,6 +626,18 @@ public class VrPlayerActivity extends Activity {
                 finish();
             }
         });
+    }
+
+    /**
+     * Close VR from the app's side (main thread).
+     */
+    void close() {
+        if (mDestroyed || isFinishing()) {
+            return;
+        }
+        Log.i(TAG, "Closing VR: the app closed its player");
+        returnToPanel();
+        finish();
     }
 
     /**

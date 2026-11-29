@@ -386,6 +386,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
     }
 
     private void releasePlayer() {
+        stopVrIfActive();
         if (mPlayer != null) {
             Log.d(TAG, "releasePlayer: Start releasing player engine...");
             mPlaybackPresenter.onEngineReleased();
@@ -1517,8 +1518,18 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
         return mExoPlayerController.getVideo();
     }
 
+    /**
+     * The player is closing (e.g. "close after the video ends"): leave VR too, otherwise it stays with nothing to play.
+     */
+    private void stopVrIfActive() {
+        if (mIsVrActive) {
+            QuestVr.stop();
+        }
+    }
+
     @Override
     public void finish() {
+        stopVrIfActive();
         LeanbackActivity activity = getLeanbackActivity();
 
         if (activity != null) {
@@ -1531,6 +1542,7 @@ public class PlaybackFragment extends SeekModePlaybackFragment implements Playba
      */
     @Override
     public void finishReally() {
+        stopVrIfActive();
         LeanbackActivity activity = getLeanbackActivity();
 
         if (activity != null) {

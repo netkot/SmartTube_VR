@@ -40,6 +40,17 @@ public final class QuestVr {
     private QuestVr() {
     }
 
+    /**
+     * Closes the immersive player (if open) and brings the app's window back. E.g. the app closes its player
+     * when the video ends: there's nothing left to show in VR.
+     */
+    public static void stop() {
+        VrPlayerActivity activity = VrSession.getActivity();
+        if (activity != null) {
+            activity.close();
+        }
+    }
+
     public static void setQualityControl(QualityControl control) {
         VrSession.setQualityControl(control);
     }

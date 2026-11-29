@@ -11,6 +11,7 @@ final class VrSession {
     private static volatile String sProjectionHint;
     private static volatile String sTitle;
     private static QuestVr.QualityControl sQualityControl;
+    private static java.lang.ref.WeakReference<VrPlayerActivity> sActivity;
 
     private VrSession() {
     }
@@ -22,6 +23,14 @@ final class VrSession {
 
     static void setProjectionHint(String projectionType) {
         sProjectionHint = projectionType;
+    }
+
+    static void setActivity(VrPlayerActivity activity) {
+        sActivity = activity != null ? new java.lang.ref.WeakReference<>(activity) : null;
+    }
+
+    static VrPlayerActivity getActivity() {
+        return sActivity != null ? sActivity.get() : null;
     }
 
     static void setQualityControl(QuestVr.QualityControl control) {
