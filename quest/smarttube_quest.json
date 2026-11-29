@@ -82,5 +82,16 @@
     "changelog_ru": [
       "VR: much sharper flat screen (the video is shown as a system compositor layer, like 2D windows)"
     ]
+  },
+  "32.85-q8": {
+    "versionCode": 2483,
+    "changelog": [
+      "History, playlists and other lists load more videos when scrolled with the thumbstick or the ray",
+      "VR closes together with the player (e.g. when the video ends with 'close after playback')"
+    ],
+    "changelog_ru": [
+      "History, playlists and other lists load more videos when scrolled with the thumbstick or the ray",
+      "VR closes together with the player (e.g. when the video ends with 'close after playback')"
+    ]
   }
 }
