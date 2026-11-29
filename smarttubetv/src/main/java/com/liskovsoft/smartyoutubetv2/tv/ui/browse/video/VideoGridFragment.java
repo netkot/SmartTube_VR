@@ -274,6 +274,23 @@ public class VideoGridFragment extends GridFragment implements VideoSection {
         }
     }
 
+    private int mScrollEndSize = -1; // one request per page
+
+    @Override
+    protected void onGridScrolled(int lastVisiblePosition, int itemCount) {
+        if (mGridAdapter == null || mMainPresenter == null) {
+            return;
+        }
+        int size = mGridAdapter.size();
+        int continueNum = isShorts() ? ViewUtil.GRID_SCROLL_CONTINUE_NUM * 2 : ViewUtil.GRID_SCROLL_CONTINUE_NUM;
+        if (size > 0 && size != mScrollEndSize && lastVisiblePosition > size - continueNum) {
+            mScrollEndSize = size;
+            mMainPresenter.onScrollEnd((Video) mGridAdapter.get(size - 1));
+        } else if (lastVisiblePosition <= size - continueNum * 2) {
+            mScrollEndSize = -1; // scrolled back up (or new content): allow again
+        }
+    }
+
     private final class ItemViewSelectedListener implements OnItemViewSelectedListener {
         @Override
         public void onItemSelected(Presenter.ViewHolder itemViewHolder, Object item,

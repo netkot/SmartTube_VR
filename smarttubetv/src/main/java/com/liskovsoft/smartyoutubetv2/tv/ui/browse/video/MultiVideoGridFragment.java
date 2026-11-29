@@ -443,6 +443,23 @@ public class MultiVideoGridFragment extends MultiGridFragment implements VideoSe
         }
     }
 
+    private int mScrollEndSize2 = -1; // one request per page
+
+    @Override
+    protected void onGrid2Scrolled(int lastVisiblePosition, int itemCount) {
+        VideoGroupObjectAdapter adapter = mGridAdapter2;
+        if (adapter == null || mMainPresenter == null) {
+            return;
+        }
+        int size = adapter.size();
+        if (size > 0 && size != mScrollEndSize2 && lastVisiblePosition > size - ViewUtil.GRID_SCROLL_CONTINUE_NUM) {
+            mScrollEndSize2 = size;
+            mMainPresenter.onScrollEnd((Video) adapter.get(size - 1));
+        } else if (lastVisiblePosition <= size - ViewUtil.GRID_SCROLL_CONTINUE_NUM * 2) {
+            mScrollEndSize2 = -1; // scrolled back up (or new content): allow again
+        }
+    }
+
     private final class ItemViewSelectedListener2 implements OnItemViewSelectedListener {
         @Override
         public void onItemSelected(Presenter.ViewHolder itemViewHolder, Object item,

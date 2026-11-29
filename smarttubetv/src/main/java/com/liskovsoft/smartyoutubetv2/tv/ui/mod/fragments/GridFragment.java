@@ -71,6 +71,12 @@ public class GridFragment extends Fragment implements BrowseSupportFragment.Main
     /**
      * Returns R.id.browse_grid
      */
+    /**
+     * The grid was scrolled (also without moving the selection: thumbstick in touch mode, dragging).
+     */
+    protected void onGridScrolled(int lastVisiblePosition, int itemCount) {
+    }
+
     public VerticalGridView getBrowseGrid() {
         return mGridViewHolder != null ? mGridViewHolder.getGridView() : null;
     }
@@ -179,6 +185,7 @@ public class GridFragment extends Fragment implements BrowseSupportFragment.Main
         mGridViewHolder = mGridPresenter.onCreateViewHolder(gridDock);
         gridDock.addView(mGridViewHolder.view);
         mGridViewHolder.getGridView().setOnChildLaidOutListener(mChildLaidOutListener);
+        ScrollEndHelper.attach(mGridViewHolder.getGridView(), this::onGridScrolled);
 
         mSceneAfterEntranceTransition = TransitionHelper.createScene(gridDock, new Runnable() {
             @Override

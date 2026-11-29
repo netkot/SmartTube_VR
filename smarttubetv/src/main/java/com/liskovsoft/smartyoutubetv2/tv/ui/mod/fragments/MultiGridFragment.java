@@ -103,6 +103,15 @@ public class MultiGridFragment extends Fragment implements BrowseSupportFragment
         return mGridPresenter2;
     }
 
+    /**
+     * A grid was scrolled (also without moving the selection: thumbstick in touch mode, dragging).
+     */
+    protected void onGrid1Scrolled(int lastVisiblePosition, int itemCount) {
+    }
+
+    protected void onGrid2Scrolled(int lastVisiblePosition, int itemCount) {
+    }
+
     public VerticalGridView getBrowseGrid1() {
         return mGridViewHolder1 != null ? mGridViewHolder1.getGridView() : null;
     }
@@ -328,10 +337,12 @@ public class MultiGridFragment extends Fragment implements BrowseSupportFragment
 
         mGridViewHolder1 = mGridPresenter1.onCreateViewHolder(gridDock);
         mGridViewHolder1.getGridView().setOnChildLaidOutListener(mChildLaidOutListener1);
+        ScrollEndHelper.attach(mGridViewHolder1.getGridView(), this::onGrid1Scrolled);
         //gridDock.addView(mGridViewHolder1.view);
 
         mGridViewHolder2 = mGridPresenter2.onCreateViewHolder(gridDock);
         mGridViewHolder2.getGridView().setOnChildLaidOutListener(mChildLaidOutListener2);
+        ScrollEndHelper.attach(mGridViewHolder2.getGridView(), this::onGrid2Scrolled);
         //gridDock.addView(mGridViewHolder2.view);
 
         mSceneAfterEntranceTransition = TransitionHelper.createScene(gridDock, new Runnable() {
