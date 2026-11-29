@@ -71,6 +71,8 @@ public class VrPlayerActivity extends Activity {
     private boolean mCurved;  // remembered
     private Format mLastFormat; // from the playback thread
     private float mVideoAspect = 16f / 9f;
+    private int mVideoWidth;
+    private int mVideoHeight;
 
     // Control panel (shown by a short trigger click, see questvr.cpp)
     private final VrControlPanel mPanel = new VrControlPanel();
@@ -108,6 +110,8 @@ public class VrPlayerActivity extends Activity {
         Format format = mPlayer.getVideoFormat();
         if (format != null && format.width > 0 && format.height > 0) {
             mVideoAspect = format.width * format.pixelWidthHeightRatio / format.height;
+            mVideoWidth = format.width;
+            mVideoHeight = format.height;
         }
         mLastFormat = format;
 
@@ -267,7 +271,7 @@ public class VrPlayerActivity extends Activity {
         if (ASPECTS[mAspectIndex] > 0) {
             aspect = ASPECTS[mAspectIndex]; // chosen on the control panel
         }
-        nativeSetFlat(mNativeHandle, stereoMode, aspect, mCurved);
+        nativeSetFlat(mNativeHandle, stereoMode, aspect, mCurved, mVideoWidth, mVideoHeight);
     }
 
     private void setProjection(Projection projection) {
@@ -308,8 +312,11 @@ public class VrPlayerActivity extends Activity {
         public void onVideoSizeChanged(int width, int height, int unappliedRotationDegrees, float pixelWidthHeightRatio) {
             if (width > 0 && height > 0) {
                 float aspect = width * pixelWidthHeightRatio / height;
-                if (Math.abs(aspect - mVideoAspect) > 0.001f) {
+                // Size too: the flat screen's layer has the video's own resolution (quality changes)
+                if (Math.abs(aspect - mVideoAspect) > 0.001f || width != mVideoWidth || height != mVideoHeight) {
                     mVideoAspect = aspect;
+                    mVideoWidth = width;
+                    mVideoHeight = height;
                     applyProjection();
                 }
             }
@@ -647,7 +654,8 @@ public class VrPlayerActivity extends Activity {
     private static native void nativeSetMesh(long handle, int stereoMode,
                                              float[] leftVertices, float[] leftTexCoords, int leftDrawMode,
                                              float[] rightVertices, float[] rightTexCoords, int rightDrawMode);
-    private static native void nativeSetFlat(long handle, int stereoMode, float aspect, boolean curved);
+    private static native void nativeSetFlat(long handle, int stereoMode, float aspect, boolean curved,
+                                             int videoWidth, int videoHeight);
     private static native void nativeRecenter(long handle);
     private static native void nativeSetPanelPinned(long handle, boolean pinned);
 }

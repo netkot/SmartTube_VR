@@ -381,13 +381,20 @@ Mat4 modelFromPose(const XrQuaternionf &q, const XrVector3f &p) {
 
 // Virtual screen in front of the user. aspect = width / height of one eye's picture.
 // radius > 0: curved screen, a part of a cylinder around the viewer (the screen's origin is its center, +z to the viewer).
-MeshData buildScreen(float aspect, float radius) {
+void screenSize(float aspect, float *width, float *height) {
     float w = SCREEN_MAX_WIDTH;
     float h = w / aspect;
     if (h > SCREEN_MAX_HEIGHT) {
         h = SCREEN_MAX_HEIGHT;
         w = h * aspect;
     }
+    *width = w;
+    *height = h;
+}
+
+MeshData buildScreen(float aspect, float radius) {
+    float w, h;
+    screenSize(aspect, &w, &h);
     const float x = w / 2, y = h / 2, z = 0; // placed in the room by App::screenModel
     MeshData mesh;
     if (radius > 0) {
@@ -419,6 +426,7 @@ struct Swapchain {
     XrSwapchain handle = XR_NULL_HANDLE;
     int32_t width = 0;
     int32_t height = 0;
+    uint32_t mips = 1;
     std::vector<XrSwapchainImageOpenGLESKHR> images;
 };
 
@@ -429,6 +437,8 @@ struct SceneConfig {
     bool flat = true;
     float aspect = 16.0f / 9.0f; // flat: the mesh is built on the render thread (curved depends on the distance)
     bool curved = false;
+    int videoWidth = 0;          // flat: size of the video layer
+    int videoHeight = 0;
 };
 
 struct App {
@@ -496,6 +506,18 @@ struct App {
     float screenAspect = 16.0f / 9.0f;
     bool screenCurved = false;
     float screenRadius = 0;           // curvature of the current mesh, 0 = flat
+    float screenWidth = SCREEN_MAX_WIDTH, screenHeight = SCREEN_MAX_HEIGHT;
+
+    // Flat screen as a compositor layer (quad / cylinder): the runtime samples the video straight onto the display,
+    // like the system's 2D windows. Drawing it into the eye buffers resamples it twice (blurry, shimmering).
+    bool cylinderSupported = false;
+    bool layerSettingsSupported = false;
+    uint32_t maxSwapchainWidth = 4096, maxSwapchainHeight = 4096;
+    int64_t colorFormat = 0;
+    int videoWidth = 0, videoHeight = 0;
+    Swapchain videoSwapchain;
+    bool videoLayerHasImage = false;
+    GpuMesh copyMesh;                 // full-frame quad: video -> layer swapchain
     XrVector3f headForward{0, 0, -1};
     std::atomic<bool> recenterRequested{false};
 
@@ -652,6 +674,11 @@ bool initScene(App &app) {
     app.colorPointSizeLoc = glGetUniformLocation(app.colorProgram, "uPointSize");
     app.colorRoundLoc = glGetUniformLocation(app.colorProgram, "uRound");
     uploadMesh(app.panelMesh, buildPanelQuad());
+    MeshData copyQuad;
+    copyQuad.vertices = {-1, 1, 0, -1, -1, 0, 1, 1, 0, 1, -1, 0};
+    copyQuad.texCoords = {0, 1, 0, 0, 1, 1, 1, 0};
+    copyQuad.drawMode = DRAW_MODE_TRIANGLES_STRIP;
+    uploadMesh(app.copyMesh, copyQuad);
     glGenTextures(1, &app.panelTexture);
     glBindTexture(GL_TEXTURE_2D, app.panelTexture);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -692,6 +719,7 @@ void destroyScene(App &app) {
     callJavaVoid(app, app.releaseVideoTexture);
     destroyGpuMesh(app.spinnerMesh);
     destroyGpuMesh(app.panelMesh);
+    destroyGpuMesh(app.copyMesh);
     if (app.panelTexture) glDeleteTextures(1, &app.panelTexture);
     if (app.panelProgram) glDeleteProgram(app.panelProgram);
     if (app.colorProgram) glDeleteProgram(app.colorProgram);
@@ -723,6 +751,8 @@ void applyPendingScene(App &app) {
     if (scene.flat) {
         app.screenAspect = scene.aspect;
         app.screenCurved = scene.curved;
+        app.videoWidth = scene.videoWidth;
+        app.videoHeight = scene.videoHeight;
         rebuildScreen(app);
     } else {
         uploadMesh(app.leftMesh, scene.left);
@@ -739,20 +769,21 @@ void drawMesh(const GpuMesh &mesh) {
     glBindVertexArray(0);
 }
 
-void renderEye(App &app, GLuint colorTexture, int width, int height, const XrView &view, bool rightEye) {
+void renderEye(App &app, GLuint colorTexture, int width, int height, const XrView &view, bool rightEye, bool videoLayer) {
     glBindFramebuffer(GL_FRAMEBUFFER, app.fbo);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, colorTexture, 0);
     glViewport(0, 0, width, height);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_CULL_FACE);
-    glClearColor(0, 0, 0, 1);
+    // Video layer under this one: transparent, only the panel / ray / spinner are drawn here
+    glClearColor(0, 0, 0, videoLayer ? 0 : 1);
     glClear(GL_COLOR_BUFFER_BIT);
 
     const Mat4 proj = projectionFromFov(view.fov, 0.1f, 200.0f);
     const bool showVideo = app.hasVideoFrame && app.sceneReady;
 
     // Until the first frame: just black (plus the spinner below)
-    if (showVideo) {
+    if (showVideo && !videoLayer) {
         // Flat screen is fixed in the room; spherical video stays centered on the eyes.
         Mat4 mvp = multiply(proj, viewFromPose(view.pose, app.flat));
         if (app.flat) {
@@ -772,7 +803,7 @@ void renderEye(App &app, GLuint colorTexture, int width, int height, const XrVie
         const float time = std::chrono::duration<float>(std::chrono::steady_clock::now() - app.startTime).count();
         const Mat4 mvp = multiply(proj, multiply(viewFromPose(view.pose, true), app.spinnerModel));
         glEnable(GL_BLEND);
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glUseProgram(app.spinnerProgram);
         glUniformMatrix4fv(app.spinnerMvpLoc, 1, GL_FALSE, mvp.m);
         glUniform1f(app.spinnerTimeLoc, time);
@@ -834,10 +865,24 @@ bool initLoader(App &app) {
 }
 
 bool createInstance(App &app) {
-    const char *extensions[] = {
+    std::vector<const char *> extensions = {
             XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME,
             XR_KHR_OPENGL_ES_ENABLE_EXTENSION_NAME,
     };
+    uint32_t extCount = 0;
+    xrEnumerateInstanceExtensionProperties(nullptr, 0, &extCount, nullptr);
+    std::vector<XrExtensionProperties> available(extCount, {XR_TYPE_EXTENSION_PROPERTIES});
+    xrEnumerateInstanceExtensionProperties(nullptr, extCount, &extCount, available.data());
+    for (const XrExtensionProperties &ext : available) {
+        if (strcmp(ext.extensionName, XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME) == 0) {
+            app.cylinderSupported = true;
+            extensions.push_back(XR_KHR_COMPOSITION_LAYER_CYLINDER_EXTENSION_NAME);
+        } else if (strcmp(ext.extensionName, XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME) == 0) {
+            app.layerSettingsSupported = true;
+            extensions.push_back(XR_FB_COMPOSITION_LAYER_SETTINGS_EXTENSION_NAME);
+        }
+    }
+    LOGI("Extensions: cylinder layer %d, layer settings %d", app.cylinderSupported, app.layerSettingsSupported);
 
     XrInstanceCreateInfoAndroidKHR androidInfo{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
     androidInfo.applicationVM = app.vm;
@@ -845,8 +890,8 @@ bool createInstance(App &app) {
 
     XrInstanceCreateInfo createInfo{XR_TYPE_INSTANCE_CREATE_INFO};
     createInfo.next = &androidInfo;
-    createInfo.enabledExtensionCount = sizeof(extensions) / sizeof(extensions[0]);
-    createInfo.enabledExtensionNames = extensions;
+    createInfo.enabledExtensionCount = (uint32_t) extensions.size();
+    createInfo.enabledExtensionNames = extensions.data();
     strncpy(createInfo.applicationInfo.applicationName, "SmartTube VR", XR_MAX_APPLICATION_NAME_SIZE - 1);
     createInfo.applicationInfo.applicationVersion = 1;
     strncpy(createInfo.applicationInfo.engineName, "SmartTube", XR_MAX_ENGINE_NAME_SIZE - 1);
@@ -865,6 +910,13 @@ bool createInstance(App &app) {
     XrSystemGetInfo systemInfo{XR_TYPE_SYSTEM_GET_INFO};
     systemInfo.formFactor = XR_FORM_FACTOR_HEAD_MOUNTED_DISPLAY;
     XR_CHECK(xrGetSystem(app.instance, &systemInfo, &app.systemId));
+
+    XrSystemProperties systemProps{XR_TYPE_SYSTEM_PROPERTIES};
+    if (XR_SUCCEEDED(xrGetSystemProperties(app.instance, app.systemId, &systemProps))) {
+        app.maxSwapchainWidth = systemProps.graphicsProperties.maxSwapchainImageWidth;
+        app.maxSwapchainHeight = systemProps.graphicsProperties.maxSwapchainImageHeight;
+        LOGI("System: %s, max swapchain %ux%u", systemProps.systemName, app.maxSwapchainWidth, app.maxSwapchainHeight);
+    }
 
     PFN_xrGetOpenGLESGraphicsRequirementsKHR getRequirements = nullptr;
     XR_CHECK(xrGetInstanceProcAddr(app.instance, "xrGetOpenGLESGraphicsRequirementsKHR",
@@ -1005,6 +1057,7 @@ void rebuildScreen(App &app) {
     const XrVector3f d{app.screenPos.x - app.headPos.x, app.screenPos.y - app.headPos.y, app.screenPos.z - app.headPos.z};
     const float radius = app.screenCurved ? std::max(1.0f, length(d)) : 0;
     const MeshData mesh = buildScreen(app.screenAspect, radius);
+    screenSize(app.screenAspect, &app.screenWidth, &app.screenHeight);
     uploadMesh(app.leftMesh, mesh);
     uploadMesh(app.rightMesh, mesh);
     app.screenRadius = radius;
@@ -1073,6 +1126,7 @@ bool createSwapchains(App &app) {
             break;
         }
     }
+    app.colorFormat = format;
     LOGI("Swapchain format: 0x%llx, views: %u, size: %ux%u", (long long) format, viewCount,
          app.configViews[0].recommendedImageRectWidth, app.configViews[0].recommendedImageRectHeight);
 
@@ -1107,6 +1161,8 @@ void destroyXr(App &app) {
         if (sc.handle != XR_NULL_HANDLE) xrDestroySwapchain(sc.handle);
     }
     app.swapchains.clear();
+    if (app.videoSwapchain.handle != XR_NULL_HANDLE) xrDestroySwapchain(app.videoSwapchain.handle);
+    app.videoSwapchain = Swapchain();
     for (XrSpace &space : app.aimSpaces) {
         if (space != XR_NULL_HANDLE) xrDestroySpace(space);
         space = XR_NULL_HANDLE;
@@ -1464,17 +1520,142 @@ void handleInput(App &app, XrTime displayTime) {
     }
 }
 
-void latchVideoFrame(App &app) {
+bool latchVideoFrame(App &app) {
     jboolean updated = app.env->CallBooleanMethod(app.activity, app.updateVideoTexture);
     if (app.env->ExceptionCheck()) {
         app.env->ExceptionDescribe();
         app.env->ExceptionClear();
-        return;
+        return false;
     }
     if (updated && !app.hasVideoFrame) {
         LOGI("First video frame");
         app.hasVideoFrame = true;
     }
+    return updated;
+}
+
+// --- Video layer ---
+
+// Swapchain of the video's own size (with mipmaps) for the quad / cylinder layer
+bool ensureVideoSwapchain(App &app) {
+    if (app.videoWidth <= 0 || app.videoHeight <= 0 || !app.colorFormat) {
+        return false;
+    }
+    int w = app.videoWidth, h = app.videoHeight;
+    const float scale = std::min(1.0f, std::min((float) app.maxSwapchainWidth / w, (float) app.maxSwapchainHeight / h));
+    w = std::max(2, (int) (w * scale)) & ~1;
+    h = std::max(2, (int) (h * scale)) & ~1;
+    Swapchain &sc = app.videoSwapchain;
+    if (sc.handle != XR_NULL_HANDLE && sc.width == w && sc.height == h) {
+        return true;
+    }
+    if (sc.handle != XR_NULL_HANDLE) {
+        xrDestroySwapchain(sc.handle);
+        sc = Swapchain();
+    }
+    app.videoLayerHasImage = false;
+
+    uint32_t mips = 1;
+    for (int size = std::max(w, h); size > 1; size >>= 1) {
+        mips++;
+    }
+    XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO};
+    info.usageFlags = XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+    info.format = app.colorFormat;
+    info.sampleCount = 1;
+    info.width = (uint32_t) w;
+    info.height = (uint32_t) h;
+    info.faceCount = 1;
+    info.arraySize = 1;
+    info.mipCount = mips;
+    if (XR_FAILED(xrCreateSwapchain(app.session, &info, &sc.handle))) {
+        info.mipCount = 1; // no mipmaps then
+        if (XR_FAILED(xrCreateSwapchain(app.session, &info, &sc.handle))) {
+            LOGE("Can't create the video layer swapchain %dx%d", w, h);
+            sc = Swapchain();
+            app.videoWidth = 0; // don't retry every frame: draw into the eye buffers
+            return false;
+        }
+    }
+    sc.width = w;
+    sc.height = h;
+    sc.mips = info.mipCount;
+    uint32_t imageCount = 0;
+    xrEnumerateSwapchainImages(sc.handle, 0, &imageCount, nullptr);
+    sc.images.resize(imageCount, {XR_TYPE_SWAPCHAIN_IMAGE_OPENGL_ES_KHR});
+    xrEnumerateSwapchainImages(sc.handle, imageCount, &imageCount, (XrSwapchainImageBaseHeader *) sc.images.data());
+    LOGI("Video layer: %dx%d, mips %u (video %dx%d)", w, h, sc.mips, app.videoWidth, app.videoHeight);
+    return true;
+}
+
+// The current video frame 1:1 into the layer swapchain, then its mipmaps
+void copyVideoToLayer(App &app) {
+    Swapchain &sc = app.videoSwapchain;
+    uint32_t imageIndex = 0;
+    XrSwapchainImageAcquireInfo acquireInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    if (XR_FAILED(xrAcquireSwapchainImage(sc.handle, &acquireInfo, &imageIndex))) {
+        return;
+    }
+    XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
+    waitInfo.timeout = XR_INFINITE_DURATION;
+    xrWaitSwapchainImage(sc.handle, &waitInfo);
+
+    const GLuint image = sc.images[imageIndex].image;
+    glBindFramebuffer(GL_FRAMEBUFFER, app.fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, image, 0);
+    glViewport(0, 0, sc.width, sc.height);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_BLEND);
+    Mat4 identity{};
+    identity.m[0] = identity.m[5] = identity.m[10] = identity.m[15] = 1;
+    glUseProgram(app.videoProgram);
+    glUniformMatrix4fv(app.videoMvpLoc, 1, GL_FALSE, identity.m);
+    glUniformMatrix3fv(app.videoTexMatrixLoc, 1, GL_FALSE, TEX_MATRIX_WHOLE);
+    glActiveTexture(GL_TEXTURE0);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, app.videoTexture);
+    glUniform1i(app.videoSamplerLoc, 0);
+    drawMesh(app.copyMesh);
+    glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    if (sc.mips > 1) {
+        glBindTexture(GL_TEXTURE_2D, image);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+
+    XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
+    xrReleaseSwapchainImage(sc.handle, &releaseInfo);
+    app.videoLayerHasImage = true;
+}
+
+// Rotation of a column-major matrix with orthonormal axes
+XrQuaternionf quatFromMatrix(const Mat4 &mat) {
+    const float *m = mat.m;
+    const float m00 = m[0], m11 = m[5], m22 = m[10];
+    const float m01 = m[4], m02 = m[8], m10 = m[1], m12 = m[9], m20 = m[2], m21 = m[6];
+    XrQuaternionf q;
+    const float trace = m00 + m11 + m22;
+    if (trace > 0) {
+        const float s = sqrtf(trace + 1.0f) * 2;
+        q = {(m21 - m12) / s, (m02 - m20) / s, (m10 - m01) / s, 0.25f * s};
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = sqrtf(1.0f + m00 - m11 - m22) * 2;
+        q = {0.25f * s, (m01 + m10) / s, (m02 + m20) / s, (m21 - m12) / s};
+    } else if (m11 > m22) {
+        const float s = sqrtf(1.0f + m11 - m00 - m22) * 2;
+        q = {(m01 + m10) / s, 0.25f * s, (m12 + m21) / s, (m02 - m20) / s};
+    } else {
+        const float s = sqrtf(1.0f + m22 - m00 - m11) * 2;
+        q = {(m02 + m20) / s, (m12 + m21) / s, 0.25f * s, (m10 - m01) / s};
+    }
+    return q;
+}
+
+bool useVideoLayer(App &app) {
+    return app.flat && app.sceneReady && app.hasVideoFrame && (!app.screenCurved || app.cylinderSupported) &&
+           ensureVideoSwapchain(app);
 }
 
 void renderFrame(App &app) {
@@ -1490,12 +1671,22 @@ void renderFrame(App &app) {
 
     handleInput(app, frameState.predictedDisplayTime);
     applyPendingScene(app);
-    latchVideoFrame(app);
+    const bool newFrame = latchVideoFrame(app);
     updatePanelTexture(app);
+
+    const bool videoLayer = useVideoLayer(app);
+    if (videoLayer && (newFrame || !app.videoLayerHasImage)) {
+        copyVideoToLayer(app);
+    }
 
     std::vector<XrCompositionLayerProjectionView> projectionViews;
     XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION};
     std::vector<XrCompositionLayerBaseHeader *> layers;
+    XrCompositionLayerQuad quads[2] = {{XR_TYPE_COMPOSITION_LAYER_QUAD}, {XR_TYPE_COMPOSITION_LAYER_QUAD}};
+    XrCompositionLayerCylinderKHR cylinders[2] = {{XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR},
+                                                  {XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR}};
+    XrCompositionLayerSettingsFB layerSettings{XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB};
+    layerSettings.layerFlags = XR_COMPOSITION_LAYER_SETTINGS_QUALITY_SUPER_SAMPLING_BIT_FB;
 
     if (frameState.shouldRender) {
         XrViewLocateInfo locateInfo{XR_TYPE_VIEW_LOCATE_INFO};
@@ -1535,7 +1726,7 @@ void renderFrame(App &app) {
                 imageWaitInfo.timeout = XR_INFINITE_DURATION;
                 xrWaitSwapchainImage(sc.handle, &imageWaitInfo);
 
-                renderEye(app, sc.images[imageIndex].image, sc.width, sc.height, app.views[i], i == 1);
+                renderEye(app, sc.images[imageIndex].image, sc.width, sc.height, app.views[i], i == 1, videoLayer);
 
                 XrSwapchainImageReleaseInfo releaseInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
                 xrReleaseSwapchainImage(sc.handle, &releaseInfo);
@@ -1545,6 +1736,68 @@ void renderFrame(App &app) {
                 projectionViews[i].subImage.swapchain = sc.handle;
                 projectionViews[i].subImage.imageRect.offset = {0, 0};
                 projectionViews[i].subImage.imageRect.extent = {sc.width, sc.height};
+            }
+            if (videoLayer && app.videoLayerHasImage) {
+                // Video under the eye buffers: one layer for mono, one per eye for stereo
+                const Swapchain &vsc = app.videoSwapchain;
+                const int w = vsc.width, h = vsc.height;
+                struct EyeRect {
+                    XrEyeVisibility eye;
+                    XrRect2Di rect;
+                };
+                EyeRect eyes[2];
+                int eyeCount = 1;
+                if (app.stereoMode == STEREO_MODE_LEFT_RIGHT) {
+                    eyes[0] = {XR_EYE_VISIBILITY_LEFT, {{0, 0}, {w / 2, h}}};
+                    eyes[1] = {XR_EYE_VISIBILITY_RIGHT, {{w / 2, 0}, {w / 2, h}}};
+                    eyeCount = 2;
+                } else if (app.stereoMode == STEREO_MODE_TOP_BOTTOM) {
+                    // GL images: row 0 is the bottom, the left eye is the top half
+                    eyes[0] = {XR_EYE_VISIBILITY_LEFT, {{0, h / 2}, {w, h / 2}}};
+                    eyes[1] = {XR_EYE_VISIBILITY_RIGHT, {{0, 0}, {w, h / 2}}};
+                    eyeCount = 2;
+                } else {
+                    eyes[0] = {XR_EYE_VISIBILITY_BOTH, {{0, 0}, {w, h}}};
+                }
+                const XrQuaternionf orientation = quatFromMatrix(app.screenModel);
+                const bool curved = app.screenCurved && app.screenRadius > 0;
+                for (int e = 0; e < eyeCount; e++) {
+                    XrSwapchainSubImage subImage{};
+                    subImage.swapchain = vsc.handle;
+                    subImage.imageRect = eyes[e].rect;
+                    subImage.imageArrayIndex = 0;
+                    XrCompositionLayerBaseHeader *header;
+                    if (curved) {
+                        XrCompositionLayerCylinderKHR &c = cylinders[e];
+                        c.space = app.appSpace;
+                        c.eyeVisibility = eyes[e].eye;
+                        c.subImage = subImage;
+                        // The cylinder's pose is its axis (the viewer), the picture is at -Z from it
+                        const float *m = app.screenModel.m;
+                        c.pose.orientation = orientation;
+                        c.pose.position = {app.screenPos.x + m[8] * app.screenRadius,
+                                           app.screenPos.y + m[9] * app.screenRadius,
+                                           app.screenPos.z + m[10] * app.screenRadius};
+                        c.radius = app.screenRadius;
+                        c.centralAngle = app.screenWidth / app.screenRadius;
+                        c.aspectRatio = app.screenWidth / app.screenHeight;
+                        header = reinterpret_cast<XrCompositionLayerBaseHeader *>(&c);
+                    } else {
+                        XrCompositionLayerQuad &q = quads[e];
+                        q.space = app.appSpace;
+                        q.eyeVisibility = eyes[e].eye;
+                        q.subImage = subImage;
+                        q.pose.orientation = orientation;
+                        q.pose.position = app.screenPos;
+                        q.size = {app.screenWidth, app.screenHeight};
+                        header = reinterpret_cast<XrCompositionLayerBaseHeader *>(&q);
+                    }
+                    if (app.layerSettingsSupported) {
+                        header->next = &layerSettings;
+                    }
+                    layers.push_back(header);
+                }
+                layer.layerFlags = XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
             }
             layer.space = app.appSpace;
             layer.viewCount = (uint32_t) projectionViews.size();
@@ -1680,8 +1933,11 @@ Java_com_liskovsoft_questvr_VrPlayerActivity_nativeSetMesh(JNIEnv *env, jclass, 
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_liskovsoft_questvr_VrPlayerActivity_nativeSetFlat(JNIEnv *, jclass, jlong handle, jint stereoMode,
-                                                         jfloat aspect, jboolean curved) {
+                                                         jfloat aspect, jboolean curved, jint videoWidth,
+                                                         jint videoHeight) {
     SceneConfig scene;
+    scene.videoWidth = videoWidth;
+    scene.videoHeight = videoHeight;
     scene.aspect = aspect > 0.1f ? aspect : 16.0f / 9.0f;
     scene.curved = curved;
     scene.stereoMode = stereoMode;
