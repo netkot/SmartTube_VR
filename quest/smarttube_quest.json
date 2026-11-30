@@ -93,5 +93,14 @@
       "History, playlists and other lists load more videos when scrolled with the thumbstick or the ray",
       "VR closes together with the player (e.g. when the video ends with 'close after playback')"
     ]
+  },
+  "32.86-q1": {
+    "versionCode": 2484,
+    "changelog": [
+      "Merged upstream SmartTube 32.86: SABR live stability updates, ErrorFixer fixes"
+    ],
+    "changelog_ru": [
+      "Merged upstream SmartTube 32.86: SABR live stability updates, ErrorFixer fixes"
+    ]
   }
 }
