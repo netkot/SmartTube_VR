@@ -59,7 +59,7 @@ android {
         targetSdkVersion project.properties.targetSdkVersion
         // Quest fork: own version line (see quest_release.py), the updater compares versionCode only
         versionCode 2483
-        versionName "32.85-q8"
+        versionName "32.86-q8"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField "long", "TIMESTAMP", System.currentTimeMillis() + "L"
 
